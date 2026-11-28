@@ -1,0 +1,569 @@
+package com.example.nbook.ui.screens
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.nbook.NBookApplication
+import com.example.nbook.R
+import com.example.nbook.data.model.CarryOverPolicy
+import com.example.nbook.data.model.DarkModeOption
+import com.example.nbook.data.repository.ModuleKeys
+import com.example.nbook.reminder.ReminderPermissions
+import com.example.nbook.reminder.ReminderScheduler
+import com.example.nbook.ui.components.NBookIcons
+import com.example.nbook.ui.components.NBookSheet
+import com.example.nbook.ui.components.NBookSheetRow
+import com.example.nbook.ui.theme.LocalNBookDarkTheme
+import com.example.nbook.ui.theme.LocalNBookTextTiers
+import com.example.nbook.ui.theme.NBookAvatarDark
+import com.example.nbook.ui.theme.NBookAvatarLight
+import com.example.nbook.ui.theme.NBookCardDark
+import com.example.nbook.ui.theme.NBookCardDividerDark
+import com.example.nbook.ui.theme.NBookCardDividerLight
+import com.example.nbook.ui.theme.NBookCardLight
+import com.example.nbook.ui.theme.NBookRadius
+import com.example.nbook.ui.theme.NBookSearchDark
+import com.example.nbook.ui.theme.NBookSearchLight
+import com.example.nbook.ui.theme.NBookSize
+import com.example.nbook.ui.theme.NBookSpacing
+import com.example.nbook.ui.viewmodel.SettingsViewModel
+import kotlinx.coroutines.launch
+
+/** 设置页行高 / 卡片圆角 / 搜索框高度 / 头像尺寸（契约 §16.2）。 */
+private val SettingsRowHeight = 56.dp
+private val SettingsCardRadius = 12.dp
+private val SettingsSearchHeight = 44.dp
+private val SettingsAvatarSize = 28.dp
+
+/**
+ * 设置页（契约 §16.2，参考微信 / QQ 设置页）：
+ * 顶栏返回 +「设置」；搜索框；「账号与安全」单卡；「功能 / 隐私 / 关于」分组卡片；
+ * 分组标题在卡片外（12sp 次色、上方 24dp）；卡片内行间 1dp 分隔线、行左右 16dp、卡片圆角 12dp。
+ */
+@Composable
+fun SettingsScreen(
+    onBack: () -> Unit,
+    viewModel: SettingsViewModel = viewModel(),
+) {
+    val context = LocalContext.current
+    val container = remember(context) {
+        (context.applicationContext as NBookApplication).container
+    }
+    val scope = rememberCoroutineScope()
+    val dark = LocalNBookDarkTheme.current
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val modules by container.moduleRepository
+        .observeAll()
+        .collectAsStateWithLifecycle(initialValue = emptyMap())
+
+    var showDarkModeSheet by remember { mutableStateOf(false) }
+    var showCarryOverSheet by remember { mutableStateOf(false) }
+    var showPermissionSheet by remember { mutableStateOf(false) }
+
+    // 权限状态在页面回到前台时刷新（用户可能刚在系统设置里改完）
+    var permissionTick by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { permissionTick++ }
+    val permissions = remember(permissionTick) {
+        PermissionStates(
+            notification = ReminderPermissions.hasNotificationPermission(context),
+            exactAlarm = ReminderPermissions.canScheduleExactAlarms(context),
+            deviceAdmin = ReminderPermissions.isDeviceAdminActive(context),
+            accessibility = ReminderPermissions.isAccessibilityEnabled(context),
+        )
+    }
+    val versionName = remember(context) { appVersionName(context) }
+
+    fun toast(resId: Int) {
+        Toast.makeText(context, resId, Toast.LENGTH_SHORT).show()
+    }
+
+    fun toggleModule(key: String, enabled: Boolean) {
+        scope.launch {
+            container.moduleRepository.setEnabled(key, enabled)
+            // 模块开关变化后重排提醒（契约 §10.4 / §11.3）
+            runCatching { ReminderScheduler.scheduleAll(context) }
+        }
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = { SettingsTopBar(onBack = onBack) },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = NBookSpacing.lg)
+                .padding(top = NBookSpacing.sm)
+                .padding(bottom = NBookSize.tabBottomInset + NBookSize.navBottomOffset),
+        ) {
+            // 1. 搜索框（本轮仅视觉）
+            SearchBox(onClick = { toast(R.string.not_supported_search) })
+
+            // 2. 账号与安全（单条目卡片）
+            Spacer(modifier = Modifier.height(NBookSpacing.md))
+            SettingsCard {
+                AccountSecurityRow(
+                    title = stringResource(R.string.account_security),
+                    onClick = { toast(R.string.not_open_yet) },
+                    avatarColor = if (dark) NBookAvatarDark else NBookAvatarLight,
+                )
+            }
+
+            // 3. 功能
+            SectionLabel(text = stringResource(R.string.function_section))
+            SettingsCard {
+                ValueRow(
+                    title = stringResource(R.string.message_notification),
+                    value = stateLabel(permissions.notification),
+                    onClick = {
+                        context.startActivity(
+                            ReminderPermissions.notificationSettingsIntent(context),
+                        )
+                    },
+                )
+                CardDivider()
+                ValueRow(
+                    title = stringResource(R.string.mode_select),
+                    value = modeValueLabel(uiState.darkMode),
+                    onClick = { showDarkModeSheet = true },
+                )
+                CardDivider()
+                ValueRow(
+                    title = stringResource(R.string.decoration_privilege),
+                    value = "",
+                    onClick = { toast(R.string.not_open_yet) },
+                )
+                CardDivider()
+                // 通用：跨天策略（深色模式由上方「模式选择」承载，避免同一设置出现两次）
+                ValueRow(
+                    title = stringResource(R.string.general),
+                    value = carryOverPolicyLabel(uiState.carryOverPolicy),
+                    onClick = { showCarryOverSheet = true },
+                )
+                CardDivider()
+                ValueRow(
+                    title = stringResource(R.string.permission_manage),
+                    value = "",
+                    onClick = { showPermissionSheet = true },
+                )
+                CardDivider()
+                SwitchRow(
+                    title = stringResource(R.string.module_must_do),
+                    checked = modules[ModuleKeys.MUST_DO] == true,
+                    onCheckedChange = { enabled -> toggleModule(ModuleKeys.MUST_DO, enabled) },
+                )
+            }
+
+            // 4. 隐私（占位）
+            SectionLabel(text = stringResource(R.string.privacy_section))
+            SettingsCard {
+                val placeholders = listOf(
+                    R.string.privacy_settings,
+                    R.string.personal_info_list,
+                    R.string.third_party_list,
+                    R.string.personal_info_protection,
+                )
+                placeholders.forEachIndexed { index, resId ->
+                    if (index > 0) CardDivider()
+                    ValueRow(
+                        title = stringResource(resId),
+                        value = "",
+                        onClick = { toast(R.string.not_open_yet) },
+                    )
+                }
+            }
+
+            // 5. 关于
+            SectionLabel(text = stringResource(R.string.about_section))
+            SettingsCard {
+                ValueRow(
+                    title = stringResource(R.string.about_app),
+                    value = stringResource(R.string.about_app_value, versionName),
+                    onClick = null,
+                )
+            }
+        }
+    }
+
+    // 深色模式 / 模式选择选择（统一弹层风格，契约 §12.1）
+    if (showDarkModeSheet) {
+        NBookSheet(
+            onDismissRequest = { showDarkModeSheet = false },
+            title = stringResource(R.string.mode_select),
+        ) {
+            DarkModeOption.entries.forEach { mode ->
+                NBookSheetRow(
+                    label = modeValueLabel(mode),
+                    selected = uiState.darkMode == mode,
+                    onClick = {
+                        viewModel.setDarkMode(mode)
+                        showDarkModeSheet = false
+                    },
+                )
+            }
+        }
+    }
+
+    // 跨天策略选择（统一弹层风格，契约 §12.1）
+    if (showCarryOverSheet) {
+        NBookSheet(
+            onDismissRequest = { showCarryOverSheet = false },
+            title = stringResource(R.string.carry_over_row),
+        ) {
+            CarryOverPolicy.entries.forEach { policy ->
+                NBookSheetRow(
+                    label = carryOverPolicyLabel(policy),
+                    selected = uiState.carryOverPolicy == policy,
+                    onClick = {
+                        viewModel.setCarryOverPolicy(policy)
+                        showCarryOverSheet = false
+                    },
+                )
+            }
+        }
+    }
+
+    // 权限管理子页（3 项状态 + 跳系统设置；通知已在功能卡「消息通知」行，避免重复）
+    if (showPermissionSheet) {
+        NBookSheet(
+            onDismissRequest = { showPermissionSheet = false },
+            title = stringResource(R.string.permission_manage),
+        ) {
+            NBookSheetRow(
+                label = stringResource(R.string.perm_exact_alarm) + "  " +
+                    stateLabel(permissions.exactAlarm),
+                selected = false,
+                onClick = {
+                    showPermissionSheet = false
+                    val intent = ReminderPermissions.exactAlarmSettingsIntent(context)
+                    if (intent != null) {
+                        context.startActivity(intent)
+                    } else {
+                        context.startActivity(
+                            ReminderPermissions.notificationSettingsIntent(context),
+                        )
+                    }
+                },
+            )
+            NBookSheetRow(
+                label = stringResource(R.string.perm_device_admin) + "  " +
+                    stateLabel(permissions.deviceAdmin),
+                selected = false,
+                onClick = {
+                    showPermissionSheet = false
+                    runCatching {
+                        context.startActivity(
+                            ReminderPermissions.deviceAdminActivationIntent(context),
+                        )
+                    }
+                },
+            )
+            NBookSheetRow(
+                label = stringResource(R.string.perm_accessibility) + "  " +
+                    stateLabel(permissions.accessibility),
+                selected = false,
+                onClick = {
+                    showPermissionSheet = false
+                    runCatching {
+                        context.startActivity(
+                            ReminderPermissions.accessibilitySettingsIntent(context),
+                        )
+                    }
+                },
+            )
+        }
+    }
+}
+
+private data class PermissionStates(
+    val notification: Boolean,
+    val exactAlarm: Boolean,
+    val deviceAdmin: Boolean,
+    val accessibility: Boolean,
+)
+
+@SuppressLint("PackageManagerGetSignatures")
+private fun appVersionName(context: Context): String = runCatching {
+    context.packageManager.getPackageInfo(context.packageName, 0).versionName
+}.getOrNull().orEmpty().ifEmpty { "1.0" }
+
+/** 48dp 顶栏：左返回 24dp、标题居中 20sp（契约 §11.1）。 */
+@Composable
+private fun SettingsTopBar(onBack: () -> Unit) {
+    val textTiers = LocalNBookTextTiers.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .height(NBookSize.topBar)
+            .padding(horizontal = NBookSpacing.sm),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(NBookSize.touchLarge)
+                .align(Alignment.CenterStart)
+                .clip(RoundedCornerShape(NBookRadius.md))
+                .clickable(onClick = onBack),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = NBookIcons.ArrowLeft,
+                contentDescription = stringResource(R.string.back),
+                tint = textTiers.title,
+                modifier = Modifier.size(NBookSize.icon),
+            )
+        }
+        Text(
+            text = stringResource(R.string.settings),
+            style = MaterialTheme.typography.titleLarge,
+            color = textTiers.title,
+            maxLines = 1,
+            modifier = Modifier.align(Alignment.Center),
+        )
+    }
+}
+
+/** 搜索框：圆角 12、底色 #1C1C1C（浅色 #F3F3F3）、内高 44dp、左放大镜 20dp + 占位「搜索」。 */
+@Composable
+private fun SearchBox(onClick: () -> Unit) {
+    val dark = LocalNBookDarkTheme.current
+    val textTiers = LocalNBookTextTiers.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(SettingsSearchHeight)
+            .clip(RoundedCornerShape(SettingsCardRadius))
+            .background(if (dark) NBookSearchDark else NBookSearchLight)
+            .clickable(onClick = onClick)
+            .padding(horizontal = NBookSpacing.md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = NBookIcons.Search,
+            contentDescription = null,
+            tint = textTiers.secondary,
+            modifier = Modifier.size(NBookSize.iconSmall),
+        )
+        Spacer(modifier = Modifier.width(NBookSpacing.sm))
+        Text(
+            text = stringResource(R.string.search),
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+            color = textTiers.secondary,
+            maxLines = 1,
+        )
+    }
+}
+
+/** 卡片容器：圆角 12dp、底 #1C1C1C（浅 #FFFFFF）。 */
+@Composable
+private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
+    val dark = LocalNBookDarkTheme.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(SettingsCardRadius))
+            .background(if (dark) NBookCardDark else NBookCardLight),
+        content = content,
+    )
+}
+
+/** 卡片内行间分隔线：1dp，深 #2A2A2A / 浅 #EEEEEE，左缩进 16dp。 */
+@Composable
+private fun CardDivider() {
+    val dark = LocalNBookDarkTheme.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = NBookSpacing.lg)
+            .height(1.dp)
+            .background(if (dark) NBookCardDividerDark else NBookCardDividerLight),
+    )
+}
+
+/** 分组标题：卡片外、12sp 次色、上方 24dp / 下方 8dp。 */
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+        color = LocalNBookTextTiers.current.secondary,
+        modifier = Modifier.padding(top = NBookSpacing.xl, bottom = NBookSpacing.sm),
+    )
+}
+
+/** 账号与安全行：左标题、右侧圆形头像占位 28dp + chevron。 */
+@Composable
+private fun AccountSecurityRow(
+    title: String,
+    onClick: () -> Unit,
+    avatarColor: androidx.compose.ui.graphics.Color,
+) {
+    val textTiers = LocalNBookTextTiers.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(SettingsRowHeight)
+            .clickable(onClick = onClick)
+            .padding(horizontal = NBookSpacing.lg),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
+            color = textTiers.body,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            modifier = Modifier
+                .size(SettingsAvatarSize)
+                .clip(CircleShape)
+                .background(avatarColor),
+        )
+        Spacer(modifier = Modifier.width(NBookSpacing.sm))
+        Icon(
+            imageVector = NBookIcons.ChevronRight,
+            contentDescription = null,
+            tint = textTiers.hint,
+            modifier = Modifier.size(NBookSize.iconSmall),
+        )
+    }
+}
+
+/** 值行：56dp、左右 16dp、左 16sp 标题、右侧值 + 可选 chevron。 */
+@Composable
+private fun ValueRow(
+    title: String,
+    value: String,
+    onClick: (() -> Unit)?,
+    trailingChevron: Boolean = onClick != null,
+) {
+    val textTiers = LocalNBookTextTiers.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(SettingsRowHeight)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = NBookSpacing.lg),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
+            color = textTiers.body,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (value.isNotEmpty()) {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                    color = textTiers.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (trailingChevron) Spacer(modifier = Modifier.width(NBookSpacing.xs))
+            }
+            if (trailingChevron) {
+                Icon(
+                    imageVector = NBookIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = textTiers.hint,
+                    modifier = Modifier.size(NBookSize.iconSmall),
+                )
+            }
+        }
+    }
+}
+
+/** 开关行：56dp、左右 16dp、左 16sp 标题、右侧 Switch。 */
+@Composable
+private fun SwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val textTiers = LocalNBookTextTiers.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(SettingsRowHeight)
+            .padding(horizontal = NBookSpacing.lg),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
+            color = textTiers.body,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun stateLabel(enabled: Boolean): String = stringResource(
+    if (enabled) R.string.state_on else R.string.state_off,
+)
+
+/** 模式选择当前值：普通模式 / 深色模式 / 跟随系统（契约 §16.2 行尾显示当前值）。 */
+@Composable
+private fun modeValueLabel(mode: DarkModeOption): String = when (mode) {
+    DarkModeOption.FOLLOW_SYSTEM -> stringResource(R.string.follow_system)
+    DarkModeOption.LIGHT -> stringResource(R.string.normal_mode)
+    DarkModeOption.DARK -> stringResource(R.string.force_dark)
+}
+
+@Composable
+private fun carryOverPolicyLabel(policy: CarryOverPolicy): String = when (policy) {
+    CarryOverPolicy.CARRY_OVER -> stringResource(R.string.carry_over_to_today)
+    CarryOverPolicy.KEEP_ORIGINAL -> stringResource(R.string.keep_original_date)
+    CarryOverPolicy.AUTO_DELETE -> stringResource(R.string.auto_delete)
+}

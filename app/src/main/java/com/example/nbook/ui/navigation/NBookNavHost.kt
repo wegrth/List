@@ -1,0 +1,343 @@
+package com.example.nbook.ui.navigation
+
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavHostController
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.nbook.NBookApplication
+import com.example.nbook.data.model.DarkModeOption
+import com.example.nbook.data.util.Dates
+import com.example.nbook.data.repository.ModuleKeys
+import com.example.nbook.ui.components.NBookBottomBar
+import com.example.nbook.ui.components.NBookTab
+import com.example.nbook.ui.screens.AddTaskScreen
+import com.example.nbook.ui.screens.CalendarScreen
+import com.example.nbook.ui.screens.GroupDetailScreen
+import com.example.nbook.ui.screens.GroupListScreen
+import com.example.nbook.ui.screens.MustDoScreen
+import com.example.nbook.ui.screens.SettingsScreen
+import com.example.nbook.ui.screens.TaskDetailScreen
+import com.example.nbook.ui.theme.NBookTheme
+import com.example.nbook.ui.viewmodel.SettingsViewModel
+
+/** 导航路由（契约 §5.2 / §10.5）。 */
+object Routes {
+    const val GROUPS = "groups"
+    const val MUST_DO = "mustdo"
+    const val SETTINGS = "settings"
+    const val GROUP_DETAIL = "group/{groupId}?date={dateKey}"
+    const val CALENDAR = "calendar"
+    const val TASK_DETAIL = "task/{todoId}"
+
+    /** 清单详情：dateKey 缺省 = 今天（契约 §15.4）。 */
+    fun groupDetail(groupId: Long, dateKey: String = ""): String =
+        if (dateKey.isEmpty()) "group/$groupId" else "group/$groupId?date=$dateKey"
+
+    fun taskDetail(todoId: Long): String = "task/$todoId"
+}
+
+/** 详情页转场时长（契约 §10.5）；顶层 tab 切换用弹性位移 + 短淡入淡出，整体 ≤260ms。 */
+private const val DETAIL_TRANSITION_MS = 180
+private const val TAB_FADE_IN_MS = 200
+private const val TAB_FADE_OUT_MS = 160
+private const val TAB_SLIDE_DIVISOR = 16       // 进入位移 ≈ 屏宽 1/16
+private const val TAB_EXIT_SLIDE_DIVISOR = 24  // 退出为反向轻微位移
+private const val TAB_SPRING_STIFFNESS = 900f
+private const val TAB_SPRING_DAMPING = 0.9f
+
+/** 顶层 tab 路由顺序（决定左右切换方向）。 */
+private val TAB_ROUTE_ORDER = listOf(
+    Routes.GROUPS,
+    Routes.MUST_DO,
+    Routes.SETTINGS,
+)
+
+private fun tabIndexOf(route: String?): Int = TAB_ROUTE_ORDER.indexOf(route)
+
+/** 路由 → tab（根级底栏据此决定选中项与是否显示）。 */
+private val TAB_BY_ROUTE: Map<String, NBookTab> = mapOf(
+    Routes.GROUPS to NBookTab.GROUPS,
+    Routes.MUST_DO to NBookTab.MUST_DO,
+    Routes.SETTINGS to NBookTab.SETTINGS,
+)
+
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.isTabSwitch(): Boolean =
+    tabIndexOf(initialState.destination.route) >= 0 && tabIndexOf(targetState.destination.route) >= 0
+
+/** +1 = 向右（索引增大），-1 = 向左。 */
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.tabDirection(): Int {
+    val from = tabIndexOf(initialState.destination.route)
+    val to = tabIndexOf(targetState.destination.route)
+    return if (to >= from) 1 else -1
+}
+
+private val NBookTab.route: String
+    get() = when (this) {
+        NBookTab.GROUPS -> Routes.GROUPS
+        NBookTab.MUST_DO -> Routes.MUST_DO
+        NBookTab.SETTINGS -> Routes.SETTINGS
+    }
+
+/**
+ * 应用根 Composable：先按设置决定深浅色，再挂 NavHost。
+ * 底栏 tab 由 ModuleRepository 的模块开关实时裁剪（清单/设置常在，必做星按开关；提醒页已移除，契约 §12.3）。
+ * 动效（契约 §10.5）：全部路由 tween 240ms；顶层 tab 间 fade + 1/12 屏宽水平位移（按索引方向，
+ * FastOutSlowInEasing）；详情页整屏右滑入、返回反向。
+ */
+@Composable
+fun NBookApp(refreshTick: Int = 0, startTab: String? = null) {
+    val context = LocalContext.current
+    val container = remember(context) {
+        (context.applicationContext as NBookApplication).container
+    }
+    val settingsViewModel: SettingsViewModel = viewModel()
+    val settings by settingsViewModel.uiState.collectAsStateWithLifecycle()
+    val modules by container.moduleRepository.observeAll().collectAsState(initial = emptyMap())
+
+    val tabs = remember(modules) {
+        buildList {
+            add(NBookTab.GROUPS)
+            if (modules[ModuleKeys.MUST_DO] == true) add(NBookTab.MUST_DO)
+            add(NBookTab.SETTINGS)
+        }
+    }
+
+    val darkTheme = when (settings.darkMode) {
+        DarkModeOption.FOLLOW_SYSTEM -> isSystemInDarkTheme()
+        DarkModeOption.LIGHT -> false
+        DarkModeOption.DARK -> true
+    }
+
+    // 调试入口（仅 debug 构建由 MainActivity 传入，release 恒为 null）：
+    // adb shell am start -n com.example.nbook/.MainActivity --es startTab mustdo|settings|groups
+    val startRoute = remember(startTab) {
+        when (startTab?.lowercase()) {
+            "mustdo" -> Routes.MUST_DO
+            "settings" -> Routes.SETTINGS
+            else -> Routes.GROUPS
+        }
+    }
+
+    NBookTheme(darkTheme = darkTheme) {
+        val navController = rememberNavController()
+        val onTabSelected: (NBookTab) -> Unit = { tab -> navController.switchTab(tab) }
+        // 底栏在根级唯一渲染：跨 tab 切换时同一个徽标 Animatable 连续滑动（页面内不再各自渲染）；
+        // 列表页多选态通过回调临时隐藏底栏。
+        var bottomBarHidden by remember { mutableStateOf(false) }
+        // 添加任务浮层 host 状态：直接覆盖在当前页面上渲染，不新建路由（契约 §14.2）
+        var addTaskState by remember { mutableStateOf<AddTaskSheetState?>(null) }
+        val backStackEntry by navController.currentBackStackEntryAsState()
+        val currentRoute = backStackEntry?.destination?.route
+
+        Box(modifier = Modifier.fillMaxSize()) {
+        NavHost(
+            navController = navController,
+            startDestination = startRoute,
+            enterTransition = {
+                if (isTabSwitch()) {
+                    // 顶层 tab：淡入 200ms + 1/16 屏宽弹性位移（不抢徽标动画的戏）
+                    fadeIn(animationSpec = tween(TAB_FADE_IN_MS)) +
+                        slideInHorizontally(
+                            animationSpec = spring(
+                                stiffness = TAB_SPRING_STIFFNESS,
+                                dampingRatio = TAB_SPRING_DAMPING,
+                            ),
+                        ) { width -> tabDirection() * width / TAB_SLIDE_DIVISOR }
+                } else {
+                    // 详情页：整屏从右滑入
+                    fadeIn(animationSpec = tween(DETAIL_TRANSITION_MS)) +
+                        slideInHorizontally(
+                            animationSpec = tween(
+                                durationMillis = DETAIL_TRANSITION_MS,
+                                easing = FastOutSlowInEasing,
+                            ),
+                        ) { width -> width }
+                }
+            },
+            exitTransition = {
+                if (isTabSwitch()) {
+                    // 退出：淡出 160ms + 反向轻微位移
+                    fadeOut(animationSpec = tween(TAB_FADE_OUT_MS)) +
+                        slideOutHorizontally(
+                            animationSpec = spring(
+                                stiffness = TAB_SPRING_STIFFNESS,
+                                dampingRatio = TAB_SPRING_DAMPING,
+                            ),
+                        ) { width -> -tabDirection() * width / TAB_EXIT_SLIDE_DIVISOR }
+                } else {
+                    fadeOut(animationSpec = tween(DETAIL_TRANSITION_MS)) +
+                        slideOutHorizontally(
+                            animationSpec = tween(
+                                durationMillis = DETAIL_TRANSITION_MS,
+                                easing = FastOutSlowInEasing,
+                            ),
+                        ) { width -> -width }
+                }
+            },
+            popEnterTransition = {
+                // 返回：上一页从左侧回位
+                fadeIn(animationSpec = tween(DETAIL_TRANSITION_MS)) +
+                    slideInHorizontally(
+                        animationSpec = tween(
+                            durationMillis = DETAIL_TRANSITION_MS,
+                            easing = FastOutSlowInEasing,
+                        ),
+                    ) { width -> -width }
+            },
+            popExitTransition = {
+                // 返回：当前页向右滑出
+                fadeOut(animationSpec = tween(DETAIL_TRANSITION_MS)) +
+                    slideOutHorizontally(
+                        animationSpec = tween(
+                            durationMillis = DETAIL_TRANSITION_MS,
+                            easing = FastOutSlowInEasing,
+                        ),
+                    ) { width -> width }
+            },
+        ) {
+            composable(route = Routes.GROUPS) {
+                GroupListScreen(
+                    refreshTick = refreshTick,
+                    onSelectionModeChange = { hidden -> bottomBarHidden = hidden },
+                    onOpenGroup = { groupId, dateKey ->
+                        navController.navigate(Routes.groupDetail(groupId, dateKey))
+                    },
+                    onOpenCalendar = { navController.navigate(Routes.CALENDAR) },
+                    onOpenTask = { todoId -> navController.navigate(Routes.taskDetail(todoId)) },
+                    onAddTask = { groupId, dateKey ->
+                        addTaskState = AddTaskSheetState(groupId, dateKey)
+                    },
+                )
+            }
+            composable(route = Routes.MUST_DO) {
+                MustDoScreen(
+                    tabs = tabs,
+                    onTabSelected = onTabSelected,
+                    // 月历格子 → 当天任务列表 → 任务详情（契约 §18 配合）
+                    onOpenTask = { todoId ->
+                        navController.navigate(Routes.taskDetail(todoId))
+                    },
+                )
+            }
+            composable(
+                route = Routes.GROUP_DETAIL,
+                arguments = listOf(
+                    navArgument("groupId") { type = NavType.LongType },
+                    navArgument("dateKey") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    },
+                ),
+            ) { entry ->
+                // 详情页不显示底部导航；日期取路由 query，缺省今天（契约 §15.4）
+                val groupId = entry.arguments?.getLong("groupId") ?: -1L
+                val detailDateKey = entry.arguments?.getString("dateKey").orEmpty()
+                    .ifBlank { Dates.key() }
+                GroupDetailScreen(
+                    refreshTick = refreshTick,
+                    onBack = { navController.popBackStack() },
+                    onOpenTask = { todoId -> navController.navigate(Routes.taskDetail(todoId)) },
+                    onExpandAddTask = {
+                        // 预选当前清单 + 当前所选日期（契约 §15.3）
+                        addTaskState = AddTaskSheetState(groupId, detailDateKey)
+                    },
+                )
+            }
+            composable(route = Routes.CALENDAR) {
+                CalendarScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenTask = { todoId -> navController.navigate(Routes.taskDetail(todoId)) },
+                    onAddTask = { dateKey ->
+                        addTaskState = AddTaskSheetState(-1L, dateKey.ifBlank { Dates.key() })
+                    },
+                )
+            }
+            composable(
+                route = Routes.TASK_DETAIL,
+                arguments = listOf(navArgument("todoId") { type = NavType.LongType }),
+            ) { entry ->
+                val todoId = entry.arguments?.getLong("todoId") ?: 0L
+                TaskDetailScreen(
+                    todoId = todoId,
+                    onBack = { navController.popBackStack() },
+                )
+            }
+            composable(route = Routes.SETTINGS) {
+                SettingsScreen(
+                    onBack = { navController.popBackStack() },
+                )
+            }
+        }
+
+        // 添加任务浮层：盖在当前页面上（背景仍是当前清单/日历），关闭只清状态（契约 §14.2）
+        val addTask = addTaskState
+        if (addTask != null) {
+            AddTaskScreen(
+                groupId = addTask.groupId,
+                dateKey = addTask.dateKey,
+                onClose = { addTaskState = null },
+            )
+        }
+
+        val currentTab = TAB_BY_ROUTE[currentRoute]
+        if (currentTab != null && !bottomBarHidden) {
+            NBookBottomBar(
+                selected = currentTab,
+                tabs = tabs,
+                onSelect = onTabSelected,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding(),
+            )
+        }
+        }
+    }
+}
+
+/** 添加任务浮层状态：groupId = -1 表示默认第一个分组；dateKey 为打开时上下文日期（契约 §14.1）。 */
+private data class AddTaskSheetState(
+    val groupId: Long,
+    val dateKey: String,
+)
+
+/** 顶层 tab 切换：标准底部导航写法，保留/恢复各 tab 状态，避免重建页面与重复查库。 */
+private fun NavHostController.switchTab(tab: NBookTab) {
+    val route = tab.route
+    // 点击当前 tab 不重播动画（路由不变 → selected 不变）
+    if (currentDestination?.route == route) return
+    navigate(route) {
+        popUpTo(Routes.GROUPS) {
+            saveState = true
+            inclusive = false
+        }
+        launchSingleTop = true
+        restoreState = true
+    }
+}

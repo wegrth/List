@@ -1,0 +1,164 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 应用名 -->
+    <string name="app_name">清单</string>
+
+    <!-- 通用 -->
+    <string name="cancel">取消</string>
+    <string name="save">保存</string>
+    <string name="delete">删除</string>
+    <string name="back">返回</string>
+    <string name="close">关闭</string>
+    <string name="send">发送</string>
+
+    <!-- 清单列表页 -->
+    <string name="group_list_title">清单</string>
+    <string name="new_group">新建清单</string>
+    <string name="empty_groups_title">还没有清单</string>
+    <string name="empty_groups_hint">点右下角 + 新建清单</string>
+    <string name="group_progress_label">今日进度</string>
+    <string name="group_progress_ratio">%1$d/%2$d</string>
+    <string name="group_name_hint">清单名称（1-20 字）</string>
+    <string name="group_name_invalid">清单名称需为 1-20 字</string>
+    <string name="duplicate_name_title">名称重复</string>
+    <string name="duplicate_name_message">已有同名清单「%1$s」，仍要保存吗？</string>
+
+    <!-- 清单详情页 -->
+    <string name="empty_todos">今天还没有待办</string>
+    <string name="empty_todos_hint">点右下角 + 添加这一天的待办</string>
+    <string name="todo_input_hint">输入待办内容</string>
+    <string name="todo_too_long">待办内容不能超过 200 字</string>
+    <string name="delete_todo">删除待办</string>
+    <string name="delete_group">删除清单</string>
+    <string name="delete_group_message">删除「%1$s」及其全部待办？此操作不可撤销。</string>
+
+    <!-- 导出 -->
+    <string name="export">导出</string>
+    <string name="export_preview">导出预览</string>
+    <string name="export_saved">已保存到相册</string>
+    <string name="export_no_todos">当前清单没有待办</string>
+    <string name="export_permission_denied">需要存储权限才能保存到相册</string>
+    <string name="export_failed">导出失败：%1$s</string>
+    <string name="export_footer">由「清单」生成</string>
+
+    <!-- 底部导航（契约 §9.3.2 / §10.5 四 tab） -->
+    <string name="nav_tab_groups">清单</string>
+    <string name="nav_tab_must_do">必做星</string>
+    <string name="nav_tab_settings">设置</string>
+
+    <!-- 导出菜单（契约 §9.3.5） -->
+    <string name="export_menu">导出</string>
+    <string name="export_today">导出今日</string>
+    <string name="export_all">导出全部（所有日期）</string>
+
+    <!-- 待办编辑 / 左滑删除（契约 §9.3.3、§9.3.4） -->
+    <string name="todo_edit_title">编辑待办</string>
+    <string name="todo_edit_hint">输入待办内容</string>
+    <string name="todo_edit_counter">%1$d/200</string>
+    <string name="swipe_delete">删除</string>
+
+    <!-- 列表页多选合并导出（契约 §10.5） -->
+    <string name="selection_title">已选 %1$d 个清单</string>
+    <string name="select_all">全选</string>
+    <string name="deselect_all">取消全选</string>
+    <string name="select_group">选择清单</string>
+    <string name="export_title_all_groups">全部清单</string>
+    <string name="export_title_merged">合并清单</string>
+
+    <!-- 设置页 -->
+    <string name="settings">设置</string>
+    <string name="settings_section_modules">功能板块</string>
+    <string name="module_reminder">提醒</string>
+    <string name="module_must_do">必做星</string>
+    <string name="carry_over_section_title">昨日未完成的待办如何处理</string>
+    <string name="carry_over_to_today">顺延到今天</string>
+    <string name="keep_original_date">保留在原日期（今天不显示）</string>
+    <string name="auto_delete">自动删除</string>
+    <string name="dark_mode">深色模式</string>
+    <string name="follow_system">跟随系统</string>
+    <string name="force_light">强制亮</string>
+    <string name="force_dark">强制暗</string>
+
+    <!-- 第六轮 UI 改版（契约 §11）-->
+    <string name="open_calendar">日历</string>
+    <string name="all_groups">全部</string>
+    <string name="add_task">添加任务</string>
+    <string name="task_reminder_prefix">提醒 %1$s</string>
+    <string name="task_duration_value">%1$d 分钟</string>
+    <string name="task_today">今天</string>
+    <string name="priority_low">低</string>
+    <string name="priority_medium">中</string>
+    <string name="priority_high">高</string>
+    <string name="priority_default">默认</string>
+    <string name="task_title_hint">任务标题</string>
+    <string name="task_desc_hint">任务描述</string>
+    <string name="field_date">日期</string>
+    <string name="field_duration">时长</string>
+    <string name="field_reminder">提醒</string>
+    <string name="field_priority">优先级</string>
+    <string name="field_group">所属清单</string>
+    <string name="field_clear">清除</string>
+    <string name="field_reminder_time">提醒时间</string>
+    <string name="field_duration_label">持续时间</string>
+    <string name="not_set">未设置</string>
+    <string name="search">搜索</string>
+    <string name="not_supported_search">暂不支持搜索</string>
+    <string name="not_open_yet">暂未开放</string>
+    <string name="account_security">账号与安全</string>
+    <string name="function_section">功能</string>
+    <string name="message_notification">消息通知</string>
+    <string name="mode_select">模式选择</string>
+    <string name="normal_mode">普通模式</string>
+    <string name="decoration_privilege">个性装扮与特权外显</string>
+    <string name="general">通用</string>
+    <string name="permission_manage">权限管理</string>
+    <string name="privacy_section">隐私</string>
+    <string name="privacy_settings">隐私设置</string>
+    <string name="personal_info_list">个人信息收集清单</string>
+    <string name="third_party_list">第三方个人信息共享清单</string>
+    <string name="personal_info_protection">个人信息保护设置</string>
+    <string name="about_section">关于</string>
+    <string name="about_app">关于「清单」</string>
+    <string name="about_app_value">版本 %1$s · 支持导出长图</string>
+    <string name="timeout">超时</string>
+    <string name="task_progress_count">%1$d/%2$d</string>
+    <string name="task_tomorrow">明天</string>
+    <string name="yesterday">昨天</string>
+    <string name="empty_todos_day">这一天还没有待办</string>
+    <string name="task_day_after_tomorrow">后天</string>
+    <string name="task_in_7_days">7 天后</string>
+    <string name="task_custom_date">自定义日期</string>
+    <string name="rename_group">重命名</string>
+    <string name="export_group">导出该清单</string>
+    <string name="group_deleted">已删除清单</string>
+    <string name="group_renamed">已重命名</string>
+    <string name="duration_custom">自定义</string>
+    <string name="duration_minutes_section">分钟</string>
+    <string name="duration_range_section">日期区间</string>
+    <string name="duration_select_range">选择日期区间</string>
+    <string name="duration_range_value">%1$s – %2$s</string>
+    <string name="duration_custom_hint">分钟数</string>
+    <string name="expand_add_task">展开添加任务</string>
+    <string name="settings_section_general">通用</string>
+    <string name="settings_section_permissions">提醒权限</string>
+    <string name="settings_section_about">关于</string>
+    <string name="carry_over_row">跨天策略</string>
+    <string name="perm_notification">通知</string>
+    <string name="perm_exact_alarm">精确闹钟</string>
+    <string name="perm_device_admin">设备管理员</string>
+    <string name="perm_accessibility">无障碍（清后台）</string>
+    <string name="state_on">已开启</string>
+    <string name="state_off">未开启</string>
+    <string name="about_version">版本号</string>
+    <string name="about_export">导出</string>
+    <string name="about_export_value">多选合并导出长图</string>
+
+    <!-- 中文周几文案（导出日期由 data 层 Dates.chineseDate 生成，此处供展示复用） -->
+    <string name="weekday_sunday">周日</string>
+    <string name="weekday_monday">周一</string>
+    <string name="weekday_tuesday">周二</string>
+    <string name="weekday_wednesday">周三</string>
+    <string name="weekday_thursday">周四</string>
+    <string name="weekday_friday">周五</string>
+    <string name="weekday_saturday">周六</string>
+</resources>

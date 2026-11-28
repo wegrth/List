@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 必做星页（契约 §10.5 新页面） -->
+    <string name="mustdo_today">今天</string>
+    <string name="mustdo_more">+%1$d</string>
+    <string name="mustdo_add_title">新建必做项</string>
+    <string name="mustdo_edit_title">编辑必做项</string>
+    <string name="mustdo_weekday_label">星期</string>
+    <string name="mustdo_weekday_format">周%1$s</string>
+    <string name="mustdo_delete">删除</string>
+    <string name="mustdo_day_empty">这一天没有任务</string>
+    <string name="mustdo_title">必做星</string>
+    <string name="mustdo_content_hint">必做内容（1-200 字）</string>
+    <string name="mustdo_content_counter">%1$d/%2$d</string>
+    <string name="mustdo_content_invalid">必做内容需为 1-200 字</string>
+    <string name="mustdo_time_label">时间</string>
+    <string name="mustdo_time_picker_title">选择时间</string>
+
+    <!-- 任务详情页（契约 §12.4：无勾选/无时间行，持续时间 分钟|跨天，ui-modules） -->
+    <string name="task_detail_title">任务详情</string>
+    <string name="task_detail_title_hint">任务标题</string>
+    <string name="task_detail_title_invalid">标题需为 1-200 字</string>
+    <string name="task_detail_note_hint">任务备注</string>
+    <string name="task_detail_add_note">添加备注</string>
+    <string name="task_detail_duration">持续时间</string>
+    <string name="task_detail_reminder_time">提醒时间</string>
+    <string name="task_detail_priority">优先级</string>
+    <string name="task_detail_group">所属清单</string>
+    <string name="task_detail_save">保存修改</string>
+    <string name="task_detail_delete">删除任务</string>
+    <string name="task_detail_not_set">未设置</string>
+    <string name="task_detail_minutes">%1$d 分钟</string>
+    <string name="task_detail_date_range_hint">请在日历上选择起始日与结束日</string>
+    <string name="task_detail_date_range_error">请先选择起始日和结束日</string>
+    <string name="task_detail_progress">进度</string>
+    <string name="task_detail_progress_value">%1$d/%2$d</string>
+    <string name="task_detail_deadline">截止 %1$s</string>
+    <string name="task_detail_deadline_next_day">截止次日 %1$s</string>
+    <string name="task_detail_short_date">%1$d月%2$d日</string>
+    <string name="task_detail_duration_custom">自定义（分钟）</string>
+    <string name="task_detail_duration_hint">分钟数（1-1440）</string>
+    <string name="task_detail_duration_invalid">请输入 1-1440 之间的分钟数</string>
+    <string name="task_detail_priority_default">默认</string>
+    <string name="task_detail_priority_low">低</string>
+    <string name="task_detail_priority_medium">中</string>
+    <string name="task_detail_priority_high">高</string>
+
+    <!-- 日历页（契约 §11.4，ui-modules） -->
+    <string name="calendar_title">日历</string>
+    <string name="calendar_month_format">%1$d 年 %2$d 月</string>
+    <string name="calendar_filter_today">今天</string>
+    <string name="calendar_filter_completed">已完成</string>
+    <string name="calendar_empty">这一天还没有待办</string>
+    <string name="calendar_empty_hint">点右下角 + 添加这一天的任务</string>
+    <string name="calendar_task_reminder">提醒 %1$s</string>
+    <string name="calendar_task_date">%1$d 月 %2$d 日</string>
+    <string name="calendar_task_today">今天</string>
+    <string name="calendar_add_task">添加任务</string>
+    <string name="calendar_prev_month">上个月</string>
+    <string name="calendar_next_month">下个月</string>
+    <string name="calendar_week_sun">日</string>
+    <string name="calendar_week_mon">一</string>
+    <string name="calendar_week_tue">二</string>
+    <string name="calendar_week_wed">三</string>
+    <string name="calendar_week_thu">四</string>
+    <string name="calendar_week_fri">五</string>
+    <string name="calendar_week_sat">六</string>
+
+    <!-- 通用（第六轮） -->
+    <string name="module_clear">清除</string>
+</resources>

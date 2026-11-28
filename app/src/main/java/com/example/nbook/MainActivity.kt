@@ -1,0 +1,97 @@
+package com.example.nbook
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import com.example.nbook.ui.navigation.NBookApp
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * 应用入口 Activity：edge-to-edge + NBookApp。
+ * 跨天处理触发（契约 5.3）：App 启动 + 设备日期变更广播；每次触发后刷新页面数据。
+ */
+class MainActivity : ComponentActivity() {
+
+    private val container get() = (application as NBookApplication).container
+
+    /** 每次跨天处理完成后自增，驱动页面重新订阅今日数据。 */
+    private val refreshTick = MutableStateFlow(0)
+
+    private val dateChangedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != Intent.ACTION_DATE_CHANGED) return
+            applyCarryOverAndRefresh()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        // 启动即执行一次跨天处理（幂等）
+        applyCarryOverAndRefresh()
+
+        // 调试直达 tab（仅 debug 构建生效；release 忽略该 extra）
+        val startTab = debugStartTab(intent)
+        setContent {
+            val tick by refreshTick.collectAsStateWithLifecycle()
+            NBookApp(refreshTick = tick, startTab = startTab)
+        }
+    }
+
+    /** 已在栈上时再次 am start --es startTab 也能生效：换 extra 后重建即可。 */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (debugStartTab(intent) != null) recreate()
+    }
+
+    /**
+     * 读取 adb 调试参数 startTab（groups / mustdo / settings）。
+     * 仅当应用为 debuggable 时生效，release 恒返回 null。
+     */
+    private fun debugStartTab(intent: Intent?): String? {
+        val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        return if (debuggable) intent?.getStringExtra(EXTRA_START_TAB) else null
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // 设备日期变更时重新评估跨天策略
+        ContextCompat.registerReceiver(
+            this,
+            dateChangedReceiver,
+            IntentFilter(Intent.ACTION_DATE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }
+
+    override fun onStop() {
+        unregisterReceiver(dateChangedReceiver)
+        super.onStop()
+    }
+
+    private fun applyCarryOverAndRefresh() {
+        lifecycleScope.launch {
+            runCatching { container.carryOverEngine.applyIfNeeded() }
+            refreshTick.update { it + 1 }
+        }
+    }
+
+    private companion object {
+        /** intent extra：调试直达 tab（groups / mustdo / settings） */
+        const val EXTRA_START_TAB = "startTab"
+    }
+}

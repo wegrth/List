@@ -1,0 +1,32 @@
+# Gradle / Android
+.gradle/
+build/
+app/build/
+.kotlin/
+/captures
+.externalNativeBuild
+.cxx
+*.iml
+local.properties
+.local/
+.idea/
+.DS_Store
+
+# Signing — never commit
+keystore.properties
+keystore/
+*.jks
+*.keystore
+
+# Build output / local artifacts
+dist/
+*.apk
+*.aab
+*.log
+.tmp*
+.shot.png
+.crop.png
+.crop.py
+
+# Verification screenshots / design references (not source assets)
+docs/验证截图/

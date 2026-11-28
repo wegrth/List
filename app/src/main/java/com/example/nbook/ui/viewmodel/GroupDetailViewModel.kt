@@ -1,0 +1,320 @@
+package com.example.nbook.ui.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
+import com.example.nbook.NBookApplication
+import com.example.nbook.R
+import com.example.nbook.data.entity.TodoEntity
+import com.example.nbook.data.util.Dates
+import com.example.nbook.export.ExportItem
+import com.example.nbook.export.ExportContent
+import com.example.nbook.export.ExportMode
+import com.example.nbook.export.ExportRequest
+import com.example.nbook.export.ExportResult
+import com.example.nbook.export.ExportSection
+import com.example.nbook.export.TodoImageExporter
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/** 清单详情页 UI 状态。 */
+data class GroupDetailUiState(
+    val groupName: String = "",
+    val todos: List<TodoEntity> = emptyList(),
+    val loading: Boolean = true,
+    val deleted: Boolean = false,
+)
+
+/** 顶栏清单名的编辑态。 */
+data class GroupNameEditState(
+    val editing: Boolean = false,
+    val draft: String = "",
+    val errorRes: Int? = null,
+    val duplicateName: String? = null,
+)
+
+/** 导出一次性事件，UI 消费后调用 clearExportEvent 复位。 */
+sealed interface ExportEvent {
+    data object None : ExportEvent
+    data object EmptyList : ExportEvent
+    data object NeedsPermission : ExportEvent
+    data object PermissionDenied : ExportEvent
+    data object Saved : ExportEvent
+    data class Failure(val message: String) : ExportEvent
+}
+
+/**
+ * 清单详情页 ViewModel：groupId 由导航参数经 SavedStateHandle 传入（禁止自定义 Factory）。
+ * 进入详情页即触发跨天处理（契约 5.3 第二处触发）。
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class GroupDetailViewModel(
+    application: Application,
+    savedStateHandle: SavedStateHandle,
+) : AndroidViewModel(application) {
+
+    private val container = (application as NBookApplication).container
+    private val groupRepository = container.groupRepository
+    private val todoRepository = container.todoRepository
+    private val carryOverEngine = container.carryOverEngine
+
+    private val groupId: Long = savedStateHandle.get<Long>(NAV_ARG_GROUP_ID)
+        ?: throw IllegalArgumentException("缺少导航参数 groupId")
+
+    /** 所选日期（契约 §15.4）：路由可选 query date，缺省 = 今天。 */
+    private val dateKey: String = savedStateHandle.get<String>(NAV_ARG_DATE)
+        .orEmpty()
+        .ifBlank { Dates.key() }
+
+    private val dateKeyFlow = MutableStateFlow(dateKey)
+
+    private val _uiState = MutableStateFlow(GroupDetailUiState())
+    val uiState: StateFlow<GroupDetailUiState> = _uiState.asStateFlow()
+
+    /** 该日已完成 todoId 集合（周期任务完成态以 completions 为准，契约 §16.4B）。 */
+    val dayCompletions: StateFlow<Set<Long>> = todoRepository
+        .observeCompletionsOnDate(dateKey)
+        .map { list -> list.map { it.todoId }.toSet() }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptySet(),
+        )
+
+    private val _nameEdit = MutableStateFlow(GroupNameEditState())
+    val nameEdit: StateFlow<GroupNameEditState> = _nameEdit.asStateFlow()
+
+    private val _exportEvent = MutableStateFlow<ExportEvent>(ExportEvent.None)
+    val exportEvent: StateFlow<ExportEvent> = _exportEvent.asStateFlow()
+
+    private val _preview = MutableStateFlow<ExportResult.Success?>(null)
+    val preview: StateFlow<ExportResult.Success?> = _preview.asStateFlow()
+
+    init {
+        refresh()
+        viewModelScope.launch {
+            groupRepository.observeGroup(groupId).collect { group ->
+                _uiState.update { state ->
+                    state.copy(groupName = group?.name ?: state.groupName, loading = false)
+                }
+            }
+        }
+        viewModelScope.launch {
+            dateKeyFlow
+                .flatMapLatest { key -> todoRepository.observeByDate(groupId, key) }
+                .collect { todos ->
+                    _uiState.update { state -> state.copy(todos = todos, loading = false) }
+                }
+        }
+    }
+
+    /** 进入详情页刷新：仅当所选日期是今天时执行跨天处理（历史日期纯只读）。 */
+    fun refresh() {
+        viewModelScope.launch {
+            if (dateKey == Dates.key()) {
+                runCatching { carryOverEngine.applyIfNeeded() }
+            }
+            dateKeyFlow.value = dateKey
+        }
+    }
+
+    // ---- 待办操作 ----
+
+    fun addTodo(content: String) {
+        val text = content.trim()
+        if (text.isEmpty() || text.length > TODO_MAX_LENGTH) return
+        viewModelScope.launch {
+            todoRepository.add(groupId, text, dateKey)
+        }
+    }
+
+    fun toggleTodo(id: Long, done: Boolean) {
+        viewModelScope.launch { todoRepository.setDone(id, done) }
+    }
+
+    /** 周期任务当天打勾 / 取消（契约 §16.4B）。 */
+    fun toggleCycleDone(id: Long, doneOnDate: Boolean) {
+        viewModelScope.launch {
+            if (doneOnDate) {
+                todoRepository.unmarkDayDone(id, dateKey)
+            } else {
+                todoRepository.markDayDone(id, dateKey)
+            }
+        }
+    }
+
+    /** 当前页面展示的日期（默认今天）。 */
+    val displayDateKey: String get() = dateKey
+
+    fun deleteTodo(id: Long) {
+        viewModelScope.launch { todoRepository.delete(id) }
+    }
+
+    /** 编辑待办内容（契约 §9.3.4）：调用方保证 trim 后 1..200 字，不改归属日期与清单。 */
+    fun updateTodoContent(id: Long, text: String) {
+        val content = text.trim()
+        if (content.isEmpty() || content.length > TODO_MAX_LENGTH) return
+        viewModelScope.launch { todoRepository.updateContent(id, content) }
+    }
+
+    // ---- 清单重命名 ----
+
+    fun startRename() {
+        _nameEdit.value = GroupNameEditState(editing = true, draft = _uiState.value.groupName)
+    }
+
+    fun onRenameDraftChange(value: String) {
+        _nameEdit.update { it.copy(draft = value, errorRes = null) }
+    }
+
+    fun cancelRename() {
+        _nameEdit.value = GroupNameEditState()
+    }
+
+    /** 保存重命名：trim 后 1-20 字；与原名称相同视为无变化；重名走二次确认。 */
+    fun submitRename() {
+        val name = _nameEdit.value.draft.trim()
+        when {
+            name.length !in NAME_MIN_LENGTH..NAME_MAX_LENGTH ->
+                _nameEdit.update { it.copy(errorRes = R.string.group_name_invalid) }
+
+            name == _uiState.value.groupName -> _nameEdit.value = GroupNameEditState()
+
+            else -> viewModelScope.launch {
+                if (groupRepository.existsByName(name)) {
+                    _nameEdit.update { it.copy(duplicateName = name) }
+                } else {
+                    doRename(name)
+                }
+            }
+        }
+    }
+
+    fun confirmDuplicateRename() {
+        val name = _nameEdit.value.duplicateName ?: return
+        viewModelScope.launch { doRename(name) }
+    }
+
+    fun cancelDuplicateRename() {
+        _nameEdit.update { it.copy(duplicateName = null) }
+    }
+
+    fun clearRenameError() {
+        _nameEdit.update { it.copy(errorRes = null) }
+    }
+
+    private suspend fun doRename(name: String) {
+        groupRepository.rename(groupId, name)
+        _nameEdit.value = GroupNameEditState()
+    }
+
+    // ---- 删除清单（二次确认由 UI 弹窗完成）----
+
+    fun deleteGroup() {
+        viewModelScope.launch {
+            groupRepository.delete(groupId)
+            _uiState.update { it.copy(deleted = true) }
+        }
+    }
+
+    // ---- 导出 ----
+
+    /**
+     * 导出（契约 §9.3.5）：
+     * TODAY = 单节（今日）；ALL = 读取全部日期，按 date DESC 分组、组内 createdAt ASC，每日期一节（含已完成）。
+     * 无任何待办 → EmptyList 事件（Toast 提示，不生成图片）。
+     */
+    fun export(mode: ExportMode = ExportMode.TODAY) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val sections = when (mode) {
+                ExportMode.TODAY -> {
+                    val items = state.todos.map { todo ->
+                        ExportItem(text = todo.content, done = todo.isDone, note = todo.note)
+                    }
+                    if (items.isEmpty()) {
+                        emptyList()
+                    } else {
+                        listOf(
+                            ExportSection(
+                                dateText = Dates.chineseDate(Dates.parse(dateKey)),
+                                items = items,
+                            ),
+                        )
+                    }
+                }
+
+                ExportMode.ALL -> buildAllSections()
+                // 详情页不提供多选合并导出（列表页多选使用 MERGED），兜底按「全部」处理
+                ExportMode.MERGED -> buildAllSections()
+            }
+            if (sections.sumOf { section -> section.items.size } == 0) {
+                _exportEvent.value = ExportEvent.EmptyList
+                return@launch
+            }
+            // 标题（契约 §17A）：单组今日 = 清单名；全部日期 = 「全部清单」
+            val title = when (mode) {
+                ExportMode.TODAY -> state.groupName
+                ExportMode.ALL, ExportMode.MERGED ->
+                    getApplication<Application>().getString(R.string.export_title_all_groups)
+            }
+            val request = ExportRequest(
+                title = title,
+                content = ExportContent.Days(sections),
+                footerText = getApplication<Application>().getString(R.string.export_footer),
+            )
+            when (val result = TodoImageExporter.export(getApplication(), request, mode)) {
+                is ExportResult.Success -> {
+                    _preview.value = result
+                    _exportEvent.value = ExportEvent.Saved
+                }
+
+                ExportResult.Empty -> _exportEvent.value = ExportEvent.EmptyList
+                ExportResult.PermissionRequired -> _exportEvent.value = ExportEvent.NeedsPermission
+                is ExportResult.Failure -> _exportEvent.value = ExportEvent.Failure(result.message)
+            }
+        }
+    }
+
+    /** 全部导出分节：repository 已按 date DESC、createdAt ASC 返回，groupBy 保持该顺序。 */
+    private suspend fun buildAllSections(): List<ExportSection> =
+        todoRepository.loadAllForGroup(groupId)
+            .groupBy { todo -> todo.date }
+            .map { (dateKey, todos) ->
+                ExportSection(
+                    dateText = Dates.chineseDate(Dates.parse(dateKey)),
+                    items = todos.map { todo ->
+                        ExportItem(text = todo.content, done = todo.isDone, note = todo.note)
+                    },
+                )
+            }
+
+    fun onPermissionDenied() {
+        _exportEvent.value = ExportEvent.PermissionDenied
+    }
+
+    fun clearExportEvent() {
+        _exportEvent.value = ExportEvent.None
+    }
+
+    fun dismissPreview() {
+        _preview.value = null
+    }
+
+    private companion object {
+        const val NAV_ARG_GROUP_ID = "groupId"
+        const val NAV_ARG_DATE = "date"
+        const val NAME_MIN_LENGTH = 1
+        const val NAME_MAX_LENGTH = 20
+        const val TODO_MAX_LENGTH = 200
+    }
+}
