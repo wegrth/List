@@ -33,7 +33,7 @@ There is **no network permission and no analytics**. Nothing leaves the device. 
 
 ```bash
 # Requirements: JDK 17+, Android SDK with compileSdk 37, Android Studio Koala+
-git clone https://github.com/wegrth/qingdan.git
+git clone https://github.com/wegrth/List.git
 cd today-list
 
 # Windows
@@ -84,7 +84,7 @@ docs/             contracts, phase notes, pitfalls, UI design spec, screenshots
 
 ### Screenshots
 
-Screenshots live on the [Releases](https://github.com/wegrth/qingdan/releases) page rather than in the repository (they are verification captures, not source assets).
+Screenshots live on the [Releases](https://github.com/wegrth/List/releases) page rather than in the repository (they are verification captures, not source assets).
 
 ### Contributing
 
@@ -136,7 +136,7 @@ Kotlin 2.2 · Jetpack Compose · Material 3 · Room 2.8.5（KSP）· AGP 9.5 / G
 
 ### 截图
 
-截图放在 [Releases](https://github.com/wegrth/qingdan/releases) 页面，不放进仓库（它们是验证截图，不是源码资产）。
+截图放在 [Releases](https://github.com/wegrth/List/releases) 页面，不放进仓库（它们是验证截图，不是源码资产）。
 
 ### 许可
 
