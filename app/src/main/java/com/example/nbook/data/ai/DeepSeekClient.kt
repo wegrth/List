@@ -11,19 +11,19 @@ import java.net.URL
 /**
  * DeepSeek HTTP 客户端（契约 §22.3）：只用 HttpURLConnection + coroutines，不引第三方网络库。
  * - ASR：POST {base}/v1/tools/asr，multipart 字段名 file、filename chunk.wav、Content-Type audio/wav；
- * - Chat：POST {base}/v1/chat/completions，response_format = json_object、temperature 0.2；
+ * - Chat：POST {base}/v1/chat/completions，response_format = json_object、temperature 0.1、max_tokens 400（省成本、稳定）；
  * 超时 30s；非 2xx 抛 IOException("HTTP code: body 前 200 字")。
  */
 object DeepSeekClient {
     private const val TIMEOUT_MS = 30_000
     private const val ERROR_BODY_LIMIT = 200
     private const val MAX_TITLE_LENGTH = 20
+    private const val MAX_TRANSCRIPT_CHARS = 800
+    private const val MAX_TOKENS = 400
+    private const val TEMPERATURE = 0.1
     private const val ASR_PATH = "/tools/asr"
     private const val CHAT_PATH = "/chat/completions"
     private const val DEFAULT_BASE_URL = "https://api.deepseek.com"
-
-    private const val SYSTEM_PROMPT =
-        "你是待办抽取助手。只输出 JSON 对象，格式：{\"tasks\":[{\"title\":\"不超过20字的待办标题\",\"group\":\"可选的分组名\",\"priority\":0}]}。priority 为 0-3 的整数（3 最高）。只输出用户明确要求要做的事；没有明确待办时输出 {\"tasks\":[]}。不要输出解释、Markdown 或代码块。"
 
     /** 语音转文字：上传 WAV 片段，返回识别文本（可能为空串） */
     suspend fun transcribe(baseUrl: String, apiKey: String, wav: ByteArray): String =
@@ -45,21 +45,37 @@ object DeepSeekClient {
             }
         }
 
-    /** 从转写文本抽取待办草稿 */
+    /** 从转写文本抽取待办草稿（兼容旧签名：不带本机分组，模型可能乱猜分组） */
+    suspend fun extractTodos(baseUrl: String, apiKey: String, model: String, transcript: String): List<DraftTask> =
+        extractTodos(baseUrl, apiKey, model, transcript, emptyList())
+
+    /**
+     * 从转写文本抽取待办草稿（带本机分组约束）：
+     * - system prompt 显式列出可用分组，要求 group 只能从中选、否则空串；
+     * - temperature 0.1 / max_tokens 400 / deepseek-chat（低等级、省成本、稳定）；
+     * - 只发送最近 800 字转写（截断保留尾部），避免每轮全量烧 token。
+     */
     suspend fun extractTodos(
         baseUrl: String,
         apiKey: String,
         model: String,
         transcript: String,
+        groupNames: List<String>,
     ): List<DraftTask> = withContext(Dispatchers.IO) {
         require(apiKey.isNotBlank()) { "API Key 未配置" }
+        val transcriptTail = if (transcript.length > MAX_TRANSCRIPT_CHARS) {
+            transcript.takeLast(MAX_TRANSCRIPT_CHARS)
+        } else {
+            transcript
+        }
         val payload = JSONObject().apply {
             put("model", model)
-            put("temperature", 0.2)
+            put("temperature", TEMPERATURE)
+            put("max_tokens", MAX_TOKENS)
             put("response_format", JSONObject().put("type", "json_object"))
             put("messages", JSONArray().apply {
-                put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
-                put(JSONObject().put("role", "user").put("content", transcript))
+                put(JSONObject().put("role", "system").put("content", buildSystemPrompt(groupNames)))
+                put(JSONObject().put("role", "user").put("content", transcriptTail))
             })
         }.toString()
         val body = payload.toByteArray(Charsets.UTF_8)
@@ -85,7 +101,7 @@ object DeepSeekClient {
 
     /**
      * 解析模型返回的 JSON（可单测）：容错外层包了多余文本（取第一个 { 到最后一个 }）、
-     * 缺字段（title 缺 = 跳过、group 缺 = null、priority 缺 = 0 并夹到 0..3）。
+     * 缺字段（title 缺 = 跳过、group 缺/空 = null、priority 缺 = 0 并夹到 0..3）。
      */
     fun parseTasks(json: String): List<DraftTask> {
         val start = json.indexOf('{')
@@ -112,6 +128,22 @@ object DeepSeekClient {
         if (base.isEmpty()) base = DEFAULT_BASE_URL
         val suffix = if (path.startsWith("/")) path else "/" + path
         return if (base.endsWith("/v1")) base + suffix else base + "/v1" + suffix
+    }
+
+    /** 动态 system prompt：把本机分组写进约束，减少「全落其他」 */
+    private fun buildSystemPrompt(groupNames: List<String>): String {
+        val available = groupNames.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val groupRule = if (available.isEmpty()) {
+            "本机没有可用分组，group 字段一律输出空字符串。"
+        } else {
+            "可用分组（只能从中选，不能编造）：" + available.joinToString(" / ") +
+                "。group 字段必须等于其中之一，否则输出空字符串。"
+        }
+        return "你是待办抽取助手。只输出 JSON 对象，格式：" +
+            "{\"tasks\":[{\"title\":\"不超过20字的待办标题\",\"group\":\"可选的分组名\",\"priority\":0}]}。" +
+            "priority 为 0-3 的整数（3 最高）。" + groupRule +
+            "只抽取用户明确说要做的事；合并同义项；没有明确待办时输出 {\"tasks\":[]}。" +
+            "不要输出解释、Markdown 或代码块。"
     }
 
     private fun openConnection(url: String, apiKey: String): HttpURLConnection =

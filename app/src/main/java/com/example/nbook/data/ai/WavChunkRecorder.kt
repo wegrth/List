@@ -1,5 +1,6 @@
 package com.example.nbook.data.ai
 
+import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -10,7 +11,7 @@ class RecordingLimitReachedException : IllegalStateException("录音已达 10 �
 /**
  * 边录边切 WAV 片段（契约 §22.3）：
  * AudioRecord 16000Hz / CHANNEL_IN_MONO / ENCODING_PCM_16BIT；
- * 每 128000 字节 PCM（4 秒）产出一个带 44 字节 WAV 头的片段；
+ * 每 96000 字节 PCM（3 秒，48000 samples）产出一个带 44 字节 WAV 头的片段；
  * 总时长上限 10 分钟（19200000 字节）自动停止。
  * 调用前需已授权 RECORD_AUDIO（UI 负责申请）；回调线程为录音线程，UI 需自行切主线程。
  */
@@ -119,6 +120,13 @@ class WavChunkRecorder {
         onChunk?.invoke(chunk)
     }
 
+    /**
+     * 创建并初始化 AudioRecord。
+     * 权限说明：RECORD_AUDIO 由 UI（AutoScreen）在调用 start() 前通过 rememberLauncherForActivityResult
+     * 申请并检查，未授权时 UI 不会调用 start()；此处不做运行时权限申请，仅做初始化失败兜底，
+     * 因此用 @SuppressLint("MissingPermission") 消除 lint 的静态误报。
+     */
+    @SuppressLint("MissingPermission")
     private fun createAudioRecord(): AudioRecord {
         val format = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -130,6 +138,10 @@ class WavChunkRecorder {
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         )
+        if (minBuffer <= 0) {
+            // getMinBufferSize 失败（设备/权限异常）：抛给 start() 的 catch 走 onError，不冒泡到调用方
+            throw IllegalStateException("AudioRecord 缓冲区不可用（getMinBufferSize=" + minBuffer + "，请检查麦克风权限/设备）")
+        }
         val bufferSize = maxOf(minBuffer * 2, CHUNK_BYTES)
         val record = AudioRecord.Builder()
             .setAudioSource(MediaRecorder.AudioSource.MIC)
@@ -138,7 +150,7 @@ class WavChunkRecorder {
             .build()
         if (record.state != AudioRecord.STATE_INITIALIZED) {
             release(record)
-            throw IllegalStateException("AudioRecord 初始化失败（请检查麦克风权限）")
+            throw IllegalStateException("AudioRecord 初始化失败（state=" + record.state + "，请检查麦克风权限）")
         }
         return record
     }
@@ -154,8 +166,8 @@ class WavChunkRecorder {
         const val SAMPLE_RATE = WavFormat.SAMPLE_RATE
         /** 16bit 单声道每秒字节数 = 32000 */
         const val BYTES_PER_SECOND = SAMPLE_RATE * 2
-        /** 每片段 PCM 字节数 = 4 秒 = 128000 */
-        const val CHUNK_BYTES = BYTES_PER_SECOND * 4
+        /** 每片段 PCM 字节数 = 3 秒 = 96000（48000 samples × 2 字节） */
+        const val CHUNK_BYTES = BYTES_PER_SECOND * 3
         /** 10 分钟上限 = 19200000 字节 */
         const val MAX_TOTAL_BYTES = 19_200_000L
     }

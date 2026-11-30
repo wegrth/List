@@ -69,7 +69,8 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingWork = 0
     private var consecutiveFailures = 0
     private var lastExtractAtMillis = 0L
-    private var lastExtractChars = 0
+    /** 上次抽取时传入的完整 transcript 快照（用于判断是否有新增内容）。 */
+    private var lastExtractedText = ""
     private var draftsByTitle: MutableMap<String, DraftTask> = LinkedHashMap()
 
     init {
@@ -103,11 +104,19 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         }
         stopping = false
         consecutiveFailures = 0
+        // 每次录音从空的字幕开始（草稿列表保留，导入仍需手动）
+        lastExtractedText = ""
         lastExtractAtMillis = System.currentTimeMillis()
-        lastExtractChars = _uiState.value.transcript.length
         val r = WavChunkRecorder()
         recorder = r
-        _uiState.update { it.copy(phase = AutoPhase.RECORDING, error = null, notice = null) }
+        _uiState.update {
+            it.copy(
+                phase = AutoPhase.RECORDING,
+                transcript = "",
+                error = null,
+                notice = null,
+            )
+        }
         runCatching {
             r.start(
                 onChunk = { wav -> handleChunk(wav) },
@@ -124,7 +133,7 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 停止录音：等最后一段识别/抽取完成再置 Idle。 */
+    /** 停止录音：先用完整 transcript 强制补一次抽取，再等在途识别/抽取归零 → Idle。 */
     fun stopRecording() {
         val state = _uiState.value
         if (state.phase != AutoPhase.RECORDING) return
@@ -132,6 +141,13 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(phase = AutoPhase.FINISHING) }
         runCatching { recorder?.stop() }
         recorder = null
+        // 关键：本次录音的完整文本一定参与抽取（不再等下一次录音才补出来）
+        val fullText = state.transcript
+        val (baseUrl, model) = config.value
+        val apiKey = runCatching { SecureKeyStore.load(getApplication()) }.getOrNull()
+        if (fullText.isNotBlank() && fullText != lastExtractedText && !apiKey.isNullOrBlank()) {
+            requestExtract(fullText, baseUrl, model, apiKey)
+        }
         if (pendingWork == 0) finishStopping()
     }
 
@@ -173,7 +189,7 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
                 .getOrDefault(emptyList())
                 .map { group -> group.groupId to group.name }
             // 兜底分组：「其他」→ 第一个 → 列表为空则先创建「其他」
-            val fallbackId = GroupResolver.resolve("其他", groups)
+            val fallbackId = GroupResolver.resolve("其他", "", groups)
                 ?: groups.firstOrNull()?.first
                 ?: runCatching { groupRepository.create("其他") }.getOrDefault(-1L)
             if (fallbackId <= 0L) {
@@ -184,7 +200,7 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
             drafts.forEach { draft ->
                 val title = draft.title.trim()
                 if (title.isEmpty()) return@forEach
-                val groupId = GroupResolver.resolve(draft.groupName, groups) ?: fallbackId
+                val groupId = GroupResolver.resolve(draft.groupName, draft.title, groups) ?: fallbackId
                 runCatching {
                     todoRepository.add(
                         groupId = groupId,
@@ -216,9 +232,10 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
                 val text = DeepSeekClient.transcribe(baseUrl, apiKey, wav)
                 consecutiveFailures = 0
                 if (text.isNotBlank()) {
+                    // 用「拼接后的新 transcript」作为参数传给抽取，避免协程里再读 StateFlow 的 stale 值
                     val merged = (_uiState.value.transcript + text)
                     _uiState.update { it.copy(transcript = merged) }
-                    maybeExtract(baseUrl, model, apiKey)
+                    maybeExtract(merged, baseUrl, model, apiKey)
                 }
             } catch (throwable: Throwable) {
                 consecutiveFailures++
@@ -237,20 +254,33 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 抽取节流：距上次 ≥5s 或新增 ≥12 字且本次有新增才调 extractTodos。 */
-    private fun maybeExtract(baseUrl: String, model: String, apiKey: String) {
-        val state = _uiState.value
-        val now = System.currentTimeMillis()
-        val newChars = state.transcript.length - lastExtractChars
+    /**
+     * 抽取节流：距上次 ≥8s 或新增 ≥30 字且本次有新增才调 extractTodos（省 chat token）。
+     * 传入的是明确的 transcript 快照，不从 StateFlow 再读。
+     */
+    private fun maybeExtract(transcript: String, baseUrl: String, model: String, apiKey: String) {
+        val newChars = transcript.length - lastExtractedText.length
         if (newChars <= 0) return
+        val now = System.currentTimeMillis()
         if (now - lastExtractAtMillis < EXTRACT_MIN_INTERVAL_MILLIS && newChars < EXTRACT_MIN_NEW_CHARS) return
-        lastExtractAtMillis = now
-        lastExtractChars = state.transcript.length
-        val text = state.transcript.takeLast(MAX_TRANSCRIPT_CHARS)
+        requestExtract(transcript, baseUrl, model, apiKey)
+    }
+
+    /** 发起一次抽取（计数在途，停止时用它判断是否还有未完成工作）。 */
+    private fun requestExtract(transcript: String, baseUrl: String, model: String, apiKey: String) {
+        if (transcript.isBlank()) return
+        lastExtractedText = transcript
+        lastExtractAtMillis = System.currentTimeMillis()
         pendingWork++
         viewModelScope.launch {
             try {
-                val drafts = DeepSeekClient.extractTodos(baseUrl, apiKey, model, text)
+                val drafts = DeepSeekClient.extractTodos(
+                    baseUrl = baseUrl,
+                    apiKey = apiKey,
+                    model = model,
+                    transcript = transcript.takeLast(MAX_EXTRACT_CHARS),
+                    groupNames = groupNames(),
+                )
                 mergeDrafts(drafts)
             } catch (throwable: Throwable) {
                 _uiState.update {
@@ -265,6 +295,11 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    /** 已有分组名（作为抽取提示，提高分组命中率）。 */
+    private suspend fun groupNames(): List<String> = runCatching {
+        groupRepository.observeSummaries(Dates.key()).first().map { it.name }
+    }.getOrDefault(emptyList())
 
     /** 合并草稿：按 title（忽略大小写）去重，保留最新 groupName / priority。 */
     private fun mergeDrafts(incoming: List<DraftTask>) {
@@ -313,8 +348,9 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
 
     private companion object {
         const val MAX_CONSECUTIVE_FAILURES = 3
-        const val EXTRACT_MIN_INTERVAL_MILLIS = 5_000L
-        const val EXTRACT_MIN_NEW_CHARS = 12
-        const val MAX_TRANSCRIPT_CHARS = 2_000
+        const val EXTRACT_MIN_INTERVAL_MILLIS = 8_000L
+        const val EXTRACT_MIN_NEW_CHARS = 30
+        /** 抽取只传最近 800 字（省 chat token）。 */
+        const val MAX_EXTRACT_CHARS = 800
     }
 }

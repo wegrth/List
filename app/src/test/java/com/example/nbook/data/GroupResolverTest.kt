@@ -45,4 +45,24 @@ class GroupResolverTest {
     fun noMatch_returnsNull() {
         assertNull(GroupResolver.resolve("娱乐", groups))
     }
+
+    @Test
+    fun emptyGroupName_fallsBackToTitleContainingGroupName() {
+        // groupName 缺失（null / 空串）时，按标题里出现的分组名兜底
+        assertEquals(3L, GroupResolver.resolve(null, "买生活用品", groups))
+        assertEquals(3L, GroupResolver.resolve("   ", "买生活用品", groups))
+    }
+
+    @Test
+    fun unmatchedGroupName_fallsBackToTitleContainingGroupName() {
+        val mathGroups = listOf(4L to "数学", 5L to "数学/高数", 6L to "英语")
+        // groupName 编造（未命中）→ 用标题兜底：标题含「数学」；「数学/高数」未出现在标题里，取命中里的最长
+        assertEquals(4L, GroupResolver.resolve("随便分组", "做数学作业", mathGroups))
+    }
+
+    @Test
+    fun noMatchInGroupNameNorTitle_returnsNull() {
+        assertNull(GroupResolver.resolve("不存在", "随便写写", groups))
+        assertNull(GroupResolver.resolve(null, "", groups))
+    }
 }

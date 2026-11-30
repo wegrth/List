@@ -4,6 +4,12 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,9 +45,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,6 +71,7 @@ import com.example.nbook.ui.theme.NBookSize
 import com.example.nbook.ui.theme.NBookSpacing
 import com.example.nbook.ui.viewmodel.AutoPhase
 import com.example.nbook.ui.viewmodel.AutoViewModel
+import kotlinx.coroutines.delay
 
 /**
  * 「自动」页（契约 §22）：录音 → 实时字幕 → AI 草稿 → 手动导入清单。
@@ -171,6 +182,7 @@ fun AutoScreen(
                     TranscriptPanel(
                         transcript = state.transcript,
                         placeholder = stringResource(R.string.auto_transcript_empty),
+                        recording = state.phase == AutoPhase.RECORDING,
                         modifier = Modifier.weight(0.42f),
                     )
                     Spacer(modifier = Modifier.height(NBookSpacing.md))
@@ -238,6 +250,13 @@ fun AutoScreen(
     }
 }
 
+/** 字幕打字机节奏：每 20ms 追加 3 个字符（16~24ms / 2~4 字区间内）。 */
+private const val TYPE_CHARS_PER_TICK = 3
+private const val TYPE_TICK_MILLIS = 20L
+/** 光标闪烁周期（半程）。 */
+private const val CURSOR_BLINK_MILLIS = 520
+private const val CURSOR_CHAR = "\u258C"
+
 /** 引导态：未开启自动页 / 未配置 Key。 */
 @Composable
 private fun AutoGuide(
@@ -283,25 +302,61 @@ private fun AutoGuide(
     }
 }
 
-/** 实时字幕面板：内容增长时自动滚到底。 */
+/** 实时字幕面板：打字机式流式输出 + 闪烁光标 + 自动滚到底。 */
 @Composable
 private fun TranscriptPanel(
     transcript: String,
     placeholder: String,
+    recording: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val textTiers = LocalNBookTextTiers.current
     val scrollState = rememberScrollState()
-    // 字幕增长后自动滚到底
-    LaunchedEffect(transcript.length) {
+    // 打字机式逐字显示：每 ~20ms 追加 3 字，追平后停住；transcript 清空时随之清空
+    var shown by remember { mutableStateOf("") }
+    LaunchedEffect(transcript) {
+        if (transcript.isEmpty()) {
+            shown = ""
+            return@LaunchedEffect
+        }
+        // 整体被替换（新一次录音 / 文本回退）时从共同前缀重新流式播放
+        if (!transcript.startsWith(shown)) {
+            shown = ""
+        }
+        while (shown.length < transcript.length) {
+            val next = (shown.length + TYPE_CHARS_PER_TICK).coerceAtMost(transcript.length)
+            shown = transcript.substring(0, next)
+            delay(TYPE_TICK_MILLIS)
+        }
+    }
+    // 闪烁光标（录音中表示「还在说」）
+    val cursorTransition = rememberInfiniteTransition(label = "transcriptCursor")
+    val cursorAlpha by cursorTransition.animateFloat(
+        initialValue = 0.15f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = CURSOR_BLINK_MILLIS),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "transcriptCursorAlpha",
+    )
+    // 字幕跟随 shown 增长自动滚到底
+    LaunchedEffect(shown.length) {
         scrollState.animateScrollTo(scrollState.maxValue)
     }
+    val recordingAlpha by animateFloatAsState(
+        targetValue = if (recording) 1f else 0.9f,
+        animationSpec = tween(durationMillis = 220),
+        label = "transcriptRecordingAlpha",
+    )
+    val primaryColor = MaterialTheme.colorScheme.primary
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(NBookRadius.md))
             .background(MaterialTheme.colorScheme.surface)
             .border(1.dp, textTiers.divider.copy(alpha = 0.45f), RoundedCornerShape(NBookRadius.md))
+            .graphicsLayer { alpha = recordingAlpha }
             .padding(NBookSpacing.md),
     ) {
         Text(
@@ -316,11 +371,29 @@ private fun TranscriptPanel(
                 .weight(1f)
                 .verticalScroll(scrollState),
         ) {
-            Text(
-                text = transcript.ifBlank { placeholder },
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                color = if (transcript.isBlank()) textTiers.hint else textTiers.body,
-            )
+            if (shown.isBlank()) {
+                Text(
+                    text = placeholder,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                    color = textTiers.hint,
+                )
+            } else {
+                Text(
+                    text = buildAnnotatedString {
+                        append(shown)
+                        if (recording) {
+                            // 末尾闪烁光标：表示还在说
+                            withStyle(
+                                SpanStyle(color = primaryColor.copy(alpha = cursorAlpha)),
+                            ) {
+                                append(CURSOR_CHAR)
+                            }
+                        }
+                    },
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                    color = textTiers.body,
+                )
+            }
         }
     }
 }
