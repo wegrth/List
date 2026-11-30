@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
@@ -14,29 +15,35 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -76,6 +83,9 @@ import com.example.nbook.ui.theme.NBookSpacing
 import com.example.nbook.ui.viewmodel.SettingsViewModel
 import kotlinx.coroutines.launch
 
+/** 自定义颜色 HEX 合法性：严格 #RRGGBB。 */
+private val GroupHexPattern = Regex("^#[0-9A-Fa-f]{6}$")
+
 /** 设置页行高 / 卡片圆角 / 搜索框高度 / 头像尺寸（契约 §16.2）。 */
 private val SettingsRowHeight = 56.dp
 private val SettingsCardRadius = 12.dp
@@ -103,12 +113,19 @@ fun SettingsScreen(
         .observeAll()
         .collectAsStateWithLifecycle(initialValue = emptyMap())
 
-    // 分组管理（契约 §21.2）：分组列表 + 颜色编辑弹窗状态
+    // 分组管理（契约 §21.2）：默认折叠，点击行展开分组列表
     val groups by remember { container.groupRepository.observeSummaries(Dates.key()) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
+    var groupsExpanded by rememberSaveable { mutableStateOf(false) }
+    // 颜色编辑弹窗：当前分组 + 当前选中色 + 自定义 HSV/HEX 状态
     var colorEditGroupId by remember { mutableStateOf<Long?>(null) }
     var colorEditName by remember { mutableStateOf("") }
     var colorEditSelection by remember { mutableStateOf("") }
+    var customExpanded by remember { mutableStateOf(false) }
+    var editHue by remember { mutableFloatStateOf(0f) }
+    var editSat by remember { mutableFloatStateOf(0f) }
+    var editValue by remember { mutableFloatStateOf(0f) }
+    var colorEditHex by remember { mutableStateOf("") }
 
     var showDarkModeSheet by remember { mutableStateOf(false) }
     var showCarryOverSheet by remember { mutableStateOf(false) }
@@ -141,6 +158,25 @@ fun SettingsScreen(
         }
     }
 
+    /** HSV → #RRGGBB（大写）。 */
+    fun hsvToHex(h: Float, s: Float, v: Float): String = String.format(
+        "#%06X",
+        0xFFFFFF and android.graphics.Color.HSVToColor(
+            floatArrayOf(h.coerceIn(0f, 360f), s.coerceIn(0f, 1f), v.coerceIn(0f, 1f)),
+        ),
+    )
+
+    /** HEX → 同步 HSV 滑块 / 输入框（非法 HEX 只更新输入框，不改选中色）。 */
+    fun syncCustomFromHex(hex: String) {
+        colorEditHex = hex
+        val rgb = runCatching { android.graphics.Color.parseColor(hex) }.getOrNull() ?: return
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(rgb, hsv)
+        editHue = hsv[0]
+        editSat = hsv[1]
+        editValue = hsv[2]
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = { SettingsTopBar(onBack = onBack) },
@@ -152,7 +188,8 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = NBookSpacing.lg)
                 .padding(top = NBookSpacing.sm)
-                .padding(bottom = NBookSize.tabBottomInset + NBookSize.navBottomOffset),
+                // 底部留白 > 96dp（tabBottomInset 112 + navBottomOffset 6 + 16），保证分组管理折叠行完整可见
+                .padding(bottom = NBookSize.tabBottomInset + NBookSize.navBottomOffset + NBookSpacing.lg),
         ) {
             // 1. 搜索框（本轮仅视觉）
             SearchBox(onClick = { toast(R.string.not_supported_search) })
@@ -223,21 +260,34 @@ fun SettingsScreen(
                 ),
             )
 
-            // 4. 分组管理（契约 §21.2）：每行右侧色块 → 调色板弹窗
+            // 4. 分组管理（契约 §21.2）：默认折叠一行，展开后显示各分组颜色行
             if (groups.isNotEmpty()) {
-                SectionLabel(text = stringResource(R.string.group_manage))
+                // 折叠行自带「分组管理」标题，这里只补区域间距
+                Spacer(modifier = Modifier.height(NBookSpacing.xl))
                 SettingsCard {
-                    groups.forEachIndexed { index, group ->
-                        if (index > 0) CardDivider()
-                        GroupColorRow(
-                            name = group.name,
-                            color = parseGroupColorHex(GroupColors.resolve(group.color, index)),
-                            onClick = {
-                                colorEditGroupId = group.groupId
-                                colorEditName = group.name
-                                colorEditSelection = group.color
-                            },
-                        )
+                    GroupManageHeaderRow(
+                        title = stringResource(R.string.group_manage),
+                        count = groups.size,
+                        expanded = groupsExpanded,
+                        onClick = { groupsExpanded = !groupsExpanded },
+                    )
+                    if (groupsExpanded) {
+                        groups.forEachIndexed { index, group ->
+                            CardDivider()
+                            val hex = GroupColors.resolve(group.color, index)
+                            GroupColorRow(
+                                name = group.name,
+                                color = parseGroupColorHex(hex),
+                                onClick = {
+                                    colorEditGroupId = group.groupId
+                                    colorEditName = group.name
+                                    colorEditSelection = hex
+                                    colorEditHex = hex
+                                    customExpanded = false
+                                    syncCustomFromHex(hex)
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -290,24 +340,36 @@ fun SettingsScreen(
             },
             body = {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(NBookSpacing.md),
                 ) {
+                    // 上半：8 色快捷网格（点一下即选中）
                     GroupColors.PALETTE.chunked(4).forEach { row ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(NBookSpacing.md),
                         ) {
                             row.forEach { hex ->
-                                val selected = colorEditSelection == hex
+                                val selected = colorEditSelection.equals(hex, ignoreCase = true)
                                 Box(
                                     modifier = Modifier
                                         .size(40.dp)
                                         .clip(CircleShape)
-                                        .background(parseGroupColorHex(hex))
-                                        .clickable { colorEditSelection = hex },
+                                        .background(parseGroupColorHex(hex)),
                                     contentAlignment = Alignment.Center,
                                 ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                colorEditSelection = hex
+                                                syncCustomFromHex(hex)
+                                            },
+                                    )
                                     if (selected) {
                                         Icon(
                                             imageVector = NBookIcons.Check,
@@ -319,6 +381,105 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                    }
+                    // 下半：自定义（HSV 三滑块 + 实时预览 + HEX 输入，合法才保存）
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { customExpanded = !customExpanded }
+                            .padding(vertical = NBookSpacing.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.custom_color),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                            color = LocalNBookTextTiers.current.body,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = NBookIcons.ChevronDown,
+                            contentDescription = null,
+                            tint = LocalNBookTextTiers.current.hint,
+                            modifier = Modifier
+                                .size(NBookSize.iconSmall)
+                                .rotate(if (customExpanded) 180f else 0f),
+                        )
+                    }
+                    if (customExpanded) {
+                        val preview = parseGroupColorHex(colorEditSelection)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(preview)
+                                    .border(1.dp, LocalNBookTextTiers.current.divider, RoundedCornerShape(8.dp)),
+                            )
+                            Spacer(modifier = Modifier.width(NBookSpacing.md))
+                            Text(
+                                text = colorEditHex.ifBlank { stringResource(R.string.color_hex) },
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                                color = LocalNBookTextTiers.current.body,
+                            )
+                        }
+                        ColorSliderRow(
+                            label = "H",
+                            value = editHue,
+                            range = 0f..360f,
+                            onChange = {
+                                editHue = it
+                                colorEditSelection = hsvToHex(editHue, editSat, editValue)
+                                colorEditHex = colorEditSelection
+                            },
+                        )
+                        ColorSliderRow(
+                            label = "S",
+                            value = editSat,
+                            range = 0f..1f,
+                            onChange = {
+                                editSat = it
+                                colorEditSelection = hsvToHex(editHue, editSat, editValue)
+                                colorEditHex = colorEditSelection
+                            },
+                        )
+                        ColorSliderRow(
+                            label = "V",
+                            value = editValue,
+                            range = 0f..1f,
+                            onChange = {
+                                editValue = it
+                                colorEditSelection = hsvToHex(editHue, editSat, editValue)
+                                colorEditHex = colorEditSelection
+                            },
+                        )
+                        // HEX 输入框：合法（#RRGGBB）才更新选中色，非法不保存
+                        BasicTextField(
+                            value = colorEditHex,
+                            onValueChange = { raw ->
+                                val text = raw.take(7)
+                                colorEditHex = text
+                                if (GroupHexPattern.matches(text)) {
+                                    colorEditSelection = text.uppercase()
+                                    syncCustomFromHex(colorEditSelection)
+                                }
+                            },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 14.sp,
+                                color = LocalNBookTextTiers.current.body,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (dark) NBookCardDark else NBookCardLight)
+                                .border(
+                                    1.dp,
+                                    LocalNBookTextTiers.current.divider,
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .padding(horizontal = NBookSpacing.md, vertical = NBookSpacing.sm),
+                        )
                     }
                 }
             },
@@ -539,6 +700,74 @@ private fun CardDivider() {
             .height(1.dp)
             .background(if (dark) NBookCardDividerDark else NBookCardDividerLight),
     )
+}
+
+/** 分组管理折叠行：左标题 + 右「n 个」+ chevron（展开时旋转 180°）。 */
+@Composable
+private fun GroupManageHeaderRow(
+    title: String,
+    count: Int,
+    expanded: Boolean,
+    onClick: () -> Unit,
+) {
+    val textTiers = LocalNBookTextTiers.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(SettingsRowHeight)
+            .clickable(onClick = onClick)
+            .padding(horizontal = NBookSpacing.lg),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
+            color = textTiers.body,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = stringResource(R.string.group_count, count),
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+            color = textTiers.secondary,
+        )
+        Spacer(modifier = Modifier.width(NBookSpacing.xs))
+        Icon(
+            imageVector = NBookIcons.ChevronDown,
+            contentDescription = null,
+            tint = textTiers.hint,
+            modifier = Modifier
+                .size(NBookSize.iconSmall)
+                .rotate(if (expanded) 180f else 0f),
+        )
+    }
+}
+
+/** 自定义颜色滑块行：左 12sp 标签 + Slider。 */
+@Composable
+private fun ColorSliderRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onChange: (Float) -> Unit,
+) {
+    val textTiers = LocalNBookTextTiers.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+            color = textTiers.secondary,
+            modifier = Modifier.width(16.dp),
+        )
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = range,
+            modifier = Modifier.weight(1f),
+        )
+    }
 }
 
 /** 分组行：56dp，左清单名、右 24dp 圆角色块（分组解析色）+ chevron。 */

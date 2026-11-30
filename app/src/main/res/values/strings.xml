@@ -167,4 +167,7 @@
     <!-- 分组标签颜色（契约 §21.2） -->
     <string name="group_manage">分组管理</string>
     <string name="group_color">分组颜色</string>
+    <string name="custom_color">自定义</string>
+    <string name="color_hex">颜色值</string>
+    <string name="group_count">%1$d 个</string>
 </resources>
