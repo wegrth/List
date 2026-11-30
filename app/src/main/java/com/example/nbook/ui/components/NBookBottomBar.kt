@@ -56,6 +56,7 @@ import com.example.nbook.ui.theme.NBookSize
 enum class NBookTab(val labelRes: Int, val icon: ImageVector) {
     GROUPS(R.string.nav_tab_groups, NBookIcons.ListTodo),
     MUST_DO(R.string.nav_tab_must_do, NBookIcons.CalendarCheck),
+    AUTO(R.string.nav_tab_auto, NBookIcons.Mic),
     SETTINGS(R.string.nav_tab_settings, NBookIcons.Settings),
 }
 

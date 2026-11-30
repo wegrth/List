@@ -21,6 +21,7 @@ import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.ListTodo
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Plus
+import com.composables.icons.lucide.Mic
 import com.composables.icons.lucide.Send
 import com.composables.icons.lucide.Search
 import com.composables.icons.lucide.Settings
@@ -51,6 +52,7 @@ object NBookIcons {
     val CircleCheck: ImageVector get() = Lucide.CircleCheck
     val Check: ImageVector get() = Lucide.Check
     val Send: ImageVector get() = Lucide.Send
+    val Mic: ImageVector get() = Lucide.Mic
     val Search: ImageVector get() = Lucide.Search
     val Settings: ImageVector get() = Lucide.Settings
     val Plus: ImageVector get() = Lucide.Plus

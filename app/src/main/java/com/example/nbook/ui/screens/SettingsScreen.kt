@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -47,6 +48,10 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,6 +65,7 @@ import com.example.nbook.data.model.CarryOverPolicy
 import com.example.nbook.data.model.GroupColors
 import com.example.nbook.data.model.DarkModeOption
 import com.example.nbook.data.repository.ModuleKeys
+import com.example.nbook.data.security.SecureKeyStore
 import com.example.nbook.data.util.Dates
 import com.example.nbook.reminder.ReminderPermissions
 import com.example.nbook.reminder.ReminderScheduler
@@ -73,6 +79,7 @@ import com.example.nbook.ui.theme.NBookAvatarDark
 import com.example.nbook.ui.theme.NBookAvatarLight
 import com.example.nbook.ui.theme.NBookCardDark
 import com.example.nbook.ui.theme.NBookCardDividerDark
+import com.example.nbook.ui.theme.NBookDanger
 import com.example.nbook.ui.theme.NBookCardDividerLight
 import com.example.nbook.ui.theme.NBookCardLight
 import com.example.nbook.ui.theme.NBookRadius
@@ -126,6 +133,14 @@ fun SettingsScreen(
     var editSat by remember { mutableFloatStateOf(0f) }
     var editValue by remember { mutableFloatStateOf(0f) }
     var colorEditHex by remember { mutableStateOf("") }
+
+    // 自动页面 / DeepSeek 接口（契约 §22.4）
+    var savedApiKey by remember { mutableStateOf(SecureKeyStore.load(context)) }
+    var showDeepSeekDialog by remember { mutableStateOf(false) }
+    var deepseekBaseUrl by remember { mutableStateOf("") }
+    var deepseekModel by remember { mutableStateOf("") }
+    var deepseekKey by remember { mutableStateOf("") }
+    var deepseekKeyVisible by remember { mutableStateOf(false) }
 
     var showDarkModeSheet by remember { mutableStateOf(false) }
     var showCarryOverSheet by remember { mutableStateOf(false) }
@@ -247,6 +262,30 @@ fun SettingsScreen(
                     checked = modules[ModuleKeys.MUST_DO] == true,
                     onCheckedChange = { enabled -> toggleModule(ModuleKeys.MUST_DO, enabled) },
                 )
+                CardDivider()
+                // 自动页面（契约 §22.4）：默认关；开启后才出现 DeepSeek 接口配置行
+                SwitchRow(
+                    title = stringResource(R.string.auto_page_switch),
+                    checked = uiState.autoEnabled,
+                    onCheckedChange = viewModel::setAutoEnabled,
+                )
+                if (uiState.autoEnabled) {
+                    CardDivider()
+                    ValueRow(
+                        title = stringResource(R.string.deepseek_api),
+                        value = savedApiKey?.takeLast(4)?.let {
+                            stringResource(R.string.deepseek_key_saved, it)
+                        } ?: stringResource(R.string.deepseek_key_missing),
+                        onClick = {
+                            deepseekBaseUrl = uiState.aiBaseUrl
+                            deepseekModel = uiState.aiModel
+                            deepseekKey = ""
+                            deepseekKeyVisible = false
+                            savedApiKey = SecureKeyStore.load(context)
+                            showDeepSeekDialog = true
+                        },
+                    )
+                }
             }
             // 跨天策略作用范围说明（不追溯历史数据）
             Text(
@@ -486,6 +525,85 @@ fun SettingsScreen(
         )
     }
 
+    // DeepSeek 接口配置弹窗（契约 §22.4）：baseURL / 模型 / API Key（Key 加密存储，可显隐/清除）
+    if (showDeepSeekDialog) {
+        NBookAlertDialog(
+            title = stringResource(R.string.deepseek_api),
+            onDismissRequest = { showDeepSeekDialog = false },
+            confirmText = stringResource(R.string.save),
+            dismissText = stringResource(R.string.cancel),
+            onConfirm = {
+                viewModel.setAiBaseUrl(deepseekBaseUrl)
+                viewModel.setAiModel(deepseekModel)
+                if (deepseekKey.isNotBlank()) {
+                    SecureKeyStore.save(context, deepseekKey.trim())
+                    savedApiKey = SecureKeyStore.load(context)
+                }
+                showDeepSeekDialog = false
+            },
+            body = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(NBookSpacing.md),
+                ) {
+                    SettingTextField(
+                        label = stringResource(R.string.deepseek_base_url),
+                        value = deepseekBaseUrl,
+                        onChange = { deepseekBaseUrl = it.trim() },
+                    )
+                    SettingTextField(
+                        label = stringResource(R.string.deepseek_model),
+                        value = deepseekModel,
+                        onChange = { deepseekModel = it.trim() },
+                    )
+                    SettingTextField(
+                        label = stringResource(R.string.deepseek_api_key),
+                        value = deepseekKey,
+                        onChange = { deepseekKey = it.trim() },
+                        password = !deepseekKeyVisible,
+                        placeholder = savedApiKey?.takeLast(4)?.let {
+                            stringResource(R.string.deepseek_key_saved, it)
+                        } ?: stringResource(R.string.deepseek_key_missing),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (deepseekKeyVisible) R.string.hide else R.string.show,
+                            ),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { deepseekKeyVisible = !deepseekKeyVisible }
+                                .padding(horizontal = NBookSpacing.sm, vertical = NBookSpacing.xs),
+                        )
+                        Spacer(modifier = Modifier.width(NBookSpacing.md))
+                        Text(
+                            text = stringResource(R.string.clear),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                            color = NBookDanger,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    deepseekKey = ""
+                                    SecureKeyStore.clear(context)
+                                    savedApiKey = null
+                                }
+                                .padding(horizontal = NBookSpacing.sm, vertical = NBookSpacing.xs),
+                        )
+                    }
+                }
+            },
+        )
+    }
+
     // 深色模式 / 模式选择选择（统一弹层风格，契约 §12.1）
     if (showDarkModeSheet) {
         NBookSheet(
@@ -700,6 +818,60 @@ private fun CardDivider() {
             .height(1.dp)
             .background(if (dark) NBookCardDividerDark else NBookCardDividerLight),
     )
+}
+
+/** 设置弹窗输入框：12sp 标签 + 圆角输入框（密码框可选、空白时显示占位）。 */
+@Composable
+private fun SettingTextField(
+    label: String,
+    value: String,
+    onChange: (String) -> Unit,
+    password: Boolean = false,
+    placeholder: String = "",
+) {
+    val textTiers = LocalNBookTextTiers.current
+    val dark = LocalNBookDarkTheme.current
+    Column(verticalArrangement = Arrangement.spacedBy(NBookSpacing.xs)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+            color = textTiers.secondary,
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (dark) NBookCardDark else NBookCardLight)
+                .border(1.dp, textTiers.divider, RoundedCornerShape(8.dp))
+                .padding(horizontal = NBookSpacing.md, vertical = NBookSpacing.sm),
+        ) {
+            if (value.isEmpty() && placeholder.isNotEmpty()) {
+                Text(
+                    text = placeholder,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                    color = textTiers.hint,
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 14.sp,
+                    color = textTiers.body,
+                ),
+                visualTransformation = if (password) {
+                    PasswordVisualTransformation()
+                } else {
+                    VisualTransformation.None
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = if (password) KeyboardType.Password else KeyboardType.Text,
+                    imeAction = ImeAction.Done,
+                ),
+            )
+        }
+    }
 }
 
 /** 分组管理折叠行：左标题 + 右「n 个」+ chevron（展开时旋转 180°）。 */

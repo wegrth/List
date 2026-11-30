@@ -32,7 +32,7 @@ import com.example.nbook.data.entity.TodoEntity
         MustDoEntity::class,
         TodoDayCompletionEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class NBookDatabase : RoomDatabase() {
@@ -121,6 +121,15 @@ abstract class NBookDatabase : RoomDatabase() {
             }
         }
 
+        /** v8 → v9：『自动』页面开关 + DeepSeek 配置（契约 §22.3），默认值与实体 @ColumnInfo 对齐 */
+        val MIGRATION_8_9: Migration = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `settings` ADD COLUMN `autoEnabled` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `settings` ADD COLUMN `aiBaseUrl` TEXT NOT NULL DEFAULT 'https://api.deepseek.com'")
+                db.execSQL("ALTER TABLE `settings` ADD COLUMN `aiModel` TEXT NOT NULL DEFAULT 'deepseek-chat'")
+            }
+        }
+
         val MIGRATION_6_7: Migration = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `settings` ADD COLUMN `carryOverEffectiveDate` TEXT")
@@ -136,7 +145,7 @@ abstract class NBookDatabase : RoomDatabase() {
                     context.applicationContext,
                     NBookDatabase::class.java,
                     DB_NAME,
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                     .build()
                     .also { instance = it }
             }

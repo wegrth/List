@@ -56,7 +56,7 @@ class CarryOverEngine(
                 }
                 // 事务内直接写 DAO，避免经仓储再开嵌套事务
                 settingDao.upsert(
-                    SettingEntity(
+                    (settingDao.get() ?: SettingEntity()).copy(
                         carryOverPolicy = current.carryOverPolicy.name,
                         darkMode = current.darkMode.name,
                         lastRolloverDate = todayKey,

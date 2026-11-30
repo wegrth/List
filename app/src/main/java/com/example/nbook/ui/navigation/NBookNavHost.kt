@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +39,7 @@ import com.example.nbook.data.repository.ModuleKeys
 import com.example.nbook.ui.components.NBookBottomBar
 import com.example.nbook.ui.components.NBookTab
 import com.example.nbook.ui.screens.AddTaskScreen
+import com.example.nbook.ui.screens.AutoScreen
 import com.example.nbook.ui.screens.CalendarScreen
 import com.example.nbook.ui.screens.GroupDetailScreen
 import com.example.nbook.ui.screens.GroupListScreen
@@ -51,6 +53,7 @@ import com.example.nbook.ui.viewmodel.SettingsViewModel
 object Routes {
     const val GROUPS = "groups"
     const val MUST_DO = "mustdo"
+    const val AUTO = "auto"
     const val SETTINGS = "settings"
     const val GROUP_DETAIL = "group/{groupId}?date={dateKey}"
     const val CALENDAR = "calendar"
@@ -76,6 +79,7 @@ private const val TAB_SPRING_DAMPING = 0.9f
 private val TAB_ROUTE_ORDER = listOf(
     Routes.GROUPS,
     Routes.MUST_DO,
+    Routes.AUTO,
     Routes.SETTINGS,
 )
 
@@ -85,6 +89,7 @@ private fun tabIndexOf(route: String?): Int = TAB_ROUTE_ORDER.indexOf(route)
 private val TAB_BY_ROUTE: Map<String, NBookTab> = mapOf(
     Routes.GROUPS to NBookTab.GROUPS,
     Routes.MUST_DO to NBookTab.MUST_DO,
+    Routes.AUTO to NBookTab.AUTO,
     Routes.SETTINGS to NBookTab.SETTINGS,
 )
 
@@ -102,6 +107,7 @@ private val NBookTab.route: String
     get() = when (this) {
         NBookTab.GROUPS -> Routes.GROUPS
         NBookTab.MUST_DO -> Routes.MUST_DO
+        NBookTab.AUTO -> Routes.AUTO
         NBookTab.SETTINGS -> Routes.SETTINGS
     }
 
@@ -121,10 +127,17 @@ fun NBookApp(refreshTick: Int = 0, startTab: String? = null) {
     val settings by settingsViewModel.uiState.collectAsStateWithLifecycle()
     val modules by container.moduleRepository.observeAll().collectAsState(initial = emptyMap())
 
-    val tabs = remember(modules) {
+    // 自动页面开关（契约 §22）：直接订阅仓储 flow 的真实值。
+    // 不用 SettingsUiState.autoEnabled 是因为它首帧是默认 false，会让直达 auto 的调试入口误判为「已关闭」。
+    var autoEnabled by remember { mutableStateOf(false) }
+    var autoSettingLoaded by remember { mutableStateOf(false) }
+
+    // 底栏 tab：清单 / 必做星（模块开） / 自动（设置开） / 设置
+    val tabs = remember(modules, autoEnabled) {
         buildList {
             add(NBookTab.GROUPS)
             if (modules[ModuleKeys.MUST_DO] == true) add(NBookTab.MUST_DO)
+            if (autoEnabled) add(NBookTab.AUTO)
             add(NBookTab.SETTINGS)
         }
     }
@@ -140,6 +153,7 @@ fun NBookApp(refreshTick: Int = 0, startTab: String? = null) {
     val startRoute = remember(startTab) {
         when (startTab?.lowercase()) {
             "mustdo" -> Routes.MUST_DO
+            "auto" -> Routes.AUTO
             "settings" -> Routes.SETTINGS
             else -> Routes.GROUPS
         }
@@ -292,6 +306,12 @@ fun NBookApp(refreshTick: Int = 0, startTab: String? = null) {
                     onBack = { navController.popBackStack() },
                 )
             }
+            composable(route = Routes.AUTO) {
+                // 「自动」页（契约 §22）：录音 → 实时字幕 → AI 草稿 → 手动导入
+                AutoScreen(
+                    onOpenSettings = { navController.switchTab(NBookTab.SETTINGS) },
+                )
+            }
             composable(route = Routes.SETTINGS) {
                 SettingsScreen(
                     onBack = { navController.popBackStack() },
@@ -307,6 +327,20 @@ fun NBookApp(refreshTick: Int = 0, startTab: String? = null) {
                 dateKey = addTask.dateKey,
                 onClose = { addTaskState = null },
             )
+        }
+
+        // 自动页面开关：订阅真实值；只有「用户在自动页把开关从开→关」才退回设置页。
+        // 首帧未加载（autoSettingLoaded=false）不跳转；开机即关闭时直达 auto 页停留在 AutoScreen 引导。
+        LaunchedEffect(Unit) {
+            container.settingsRepository.observeAutoEnabled().collect { enabled ->
+                val previous = if (autoSettingLoaded) autoEnabled else enabled
+                autoEnabled = enabled
+                autoSettingLoaded = true
+                if (previous && !enabled && navController.currentDestination?.route == Routes.AUTO) {
+                    // 录音由 AutoScreen 退场 onDispose / VM 开关监听兜底停止
+                    navController.switchTab(NBookTab.SETTINGS)
+                }
+            }
         }
 
         val currentTab = TAB_BY_ROUTE[currentRoute]

@@ -1,0 +1,150 @@
+package com.example.nbook.data.ai
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * DeepSeek HTTP 客户端（契约 §22.3）：只用 HttpURLConnection + coroutines，不引第三方网络库。
+ * - ASR：POST {base}/v1/tools/asr，multipart 字段名 file、filename chunk.wav、Content-Type audio/wav；
+ * - Chat：POST {base}/v1/chat/completions，response_format = json_object、temperature 0.2；
+ * 超时 30s；非 2xx 抛 IOException("HTTP code: body 前 200 字")。
+ */
+object DeepSeekClient {
+    private const val TIMEOUT_MS = 30_000
+    private const val ERROR_BODY_LIMIT = 200
+    private const val MAX_TITLE_LENGTH = 20
+    private const val ASR_PATH = "/tools/asr"
+    private const val CHAT_PATH = "/chat/completions"
+    private const val DEFAULT_BASE_URL = "https://api.deepseek.com"
+
+    private const val SYSTEM_PROMPT =
+        "你是待办抽取助手。只输出 JSON 对象，格式：{\"tasks\":[{\"title\":\"不超过20字的待办标题\",\"group\":\"可选的分组名\",\"priority\":0}]}。priority 为 0-3 的整数（3 最高）。只输出用户明确要求要做的事；没有明确待办时输出 {\"tasks\":[]}。不要输出解释、Markdown 或代码块。"
+
+    /** 语音转文字：上传 WAV 片段，返回识别文本（可能为空串） */
+    suspend fun transcribe(baseUrl: String, apiKey: String, wav: ByteArray): String =
+        withContext(Dispatchers.IO) {
+            require(apiKey.isNotBlank()) { "API Key 未配置" }
+            val boundary = "----nbook" + System.nanoTime()
+            val body = buildAsrBody(boundary, wav)
+            val connection = openConnection(endpoint(baseUrl, ASR_PATH), apiKey)
+            connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary)
+            try {
+                connection.setFixedLengthStreamingMode(body.size)
+                connection.outputStream.use { it.write(body) }
+                val code = connection.responseCode
+                val responseText = readBody(connection, code)
+                if (code !in 200..299) throw httpError(code, responseText)
+                JSONObject(responseText).optString("text", "").trim()
+            } finally {
+                connection.disconnect()
+            }
+        }
+
+    /** 从转写文本抽取待办草稿 */
+    suspend fun extractTodos(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        transcript: String,
+    ): List<DraftTask> = withContext(Dispatchers.IO) {
+        require(apiKey.isNotBlank()) { "API Key 未配置" }
+        val payload = JSONObject().apply {
+            put("model", model)
+            put("temperature", 0.2)
+            put("response_format", JSONObject().put("type", "json_object"))
+            put("messages", JSONArray().apply {
+                put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
+                put(JSONObject().put("role", "user").put("content", transcript))
+            })
+        }.toString()
+        val body = payload.toByteArray(Charsets.UTF_8)
+        val connection = openConnection(endpoint(baseUrl, CHAT_PATH), apiKey)
+        connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        try {
+            connection.setFixedLengthStreamingMode(body.size)
+            connection.outputStream.use { it.write(body) }
+            val code = connection.responseCode
+            val responseText = readBody(connection, code)
+            if (code !in 200..299) throw httpError(code, responseText)
+            val content = JSONObject(responseText)
+                .optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content", "")
+                .orEmpty()
+            parseTasks(content)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /**
+     * 解析模型返回的 JSON（可单测）：容错外层包了多余文本（取第一个 { 到最后一个 }）、
+     * 缺字段（title 缺 = 跳过、group 缺 = null、priority 缺 = 0 并夹到 0..3）。
+     */
+    fun parseTasks(json: String): List<DraftTask> {
+        val start = json.indexOf('{')
+        val end = json.lastIndexOf('}')
+        if (start < 0 || end <= start) return emptyList()
+        val core = json.substring(start, end + 1)
+        val array = runCatching { JSONObject(core).optJSONArray("tasks") }.getOrNull() ?: return emptyList()
+        val tasks = ArrayList<DraftTask>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val title = item.optString("title", "").trim().take(MAX_TITLE_LENGTH)
+            if (title.isEmpty()) continue
+            val group = item.optString("group", "").trim()
+            val priority = item.optInt("priority", 0).coerceIn(0, 3)
+            tasks.add(DraftTask(title = title, groupName = group.ifEmpty { null }, priority = priority))
+        }
+        return tasks
+    }
+
+    /** 拼接接口地址：base trim + 去尾斜杠；base 以 /v1 结尾不重复拼；path 形如 /tools/asr */
+    fun endpoint(baseUrl: String, path: String): String {
+        var base = baseUrl.trim()
+        while (base.endsWith("/")) base = base.dropLast(1)
+        if (base.isEmpty()) base = DEFAULT_BASE_URL
+        val suffix = if (path.startsWith("/")) path else "/" + path
+        return if (base.endsWith("/v1")) base + suffix else base + "/v1" + suffix
+    }
+
+    private fun openConnection(url: String, apiKey: String): HttpURLConnection =
+        (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            useCaches = false
+            connectTimeout = TIMEOUT_MS
+            readTimeout = TIMEOUT_MS
+            setRequestProperty("Authorization", "Bearer " + apiKey)
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "NBook-Android")
+        }
+
+    private fun buildAsrBody(boundary: String, wav: ByteArray): ByteArray {
+        val head = (
+            "--" + boundary + "\r\n" +
+                "Content-Disposition: form-data; name=\"file\"; filename=\"chunk.wav\"" + "\r\n" +
+                "Content-Type: audio/wav" + "\r\n\r\n"
+            ).toByteArray(Charsets.UTF_8)
+        val tail = ("\r\n--" + boundary + "--\r\n").toByteArray(Charsets.UTF_8)
+        val body = ByteArray(head.size + wav.size + tail.size)
+        System.arraycopy(head, 0, body, 0, head.size)
+        System.arraycopy(wav, 0, body, head.size, wav.size)
+        System.arraycopy(tail, 0, body, head.size + wav.size, tail.size)
+        return body
+    }
+
+    private fun readBody(connection: HttpURLConnection, code: Int): String {
+        val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+        return stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+    }
+
+    private fun httpError(code: Int, body: String): IOException =
+        IOException("HTTP " + code + ": " + body.take(ERROR_BODY_LIMIT))
+}
