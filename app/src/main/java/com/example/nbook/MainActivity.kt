@@ -13,6 +13,8 @@ import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.example.nbook.data.rollover.RolloverOutcome
+import com.example.nbook.reminder.ReminderScheduler
 import com.example.nbook.ui.navigation.NBookApp
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -83,9 +85,19 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    override fun onResume() {
+        super.onResume()
+        // 兜底：部分 ROM 跨午夜不发 ACTION_DATE_CHANGED，回到前台时再幂等检查一次（已处理会 SKIPPED）
+        applyCarryOverAndRefresh()
+    }
+
     private fun applyCarryOverAndRefresh() {
         lifecycleScope.launch {
-            runCatching { container.carryOverEngine.applyIfNeeded() }
+            val result = runCatching { container.carryOverEngine.applyIfNeeded() }.getOrNull()
+            // 跨天改动任务日期后，必须按新日期重排提醒，避免旧闹钟残留/错发
+            if (result != null && result.outcome != RolloverOutcome.SKIPPED) {
+                runCatching { ReminderScheduler.scheduleAll(this@MainActivity) }
+            }
             refreshTick.update { it + 1 }
         }
     }

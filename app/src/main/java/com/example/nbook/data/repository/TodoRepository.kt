@@ -1,6 +1,9 @@
 package com.example.nbook.data.repository
 
+import androidx.room.withTransaction
+import com.example.nbook.data.NBookDatabase
 import com.example.nbook.data.dao.CalendarDayStat
+import com.example.nbook.data.dao.DayStat
 import com.example.nbook.data.dao.TodoDao
 import com.example.nbook.data.dao.TodoDayCompletionDao
 import com.example.nbook.data.entity.TodoDayCompletionEntity
@@ -12,6 +15,7 @@ import kotlinx.coroutines.flow.combine
 
 /** 待办仓储：按清单 + 日期读写，含周期任务（跨天）与每日完成记录 */
 class TodoRepository(
+    private val database: NBookDatabase,
     private val todoDao: TodoDao,
     private val completionDao: TodoDayCompletionDao,
 ) {
@@ -69,6 +73,28 @@ class TodoRepository(
             }
         }
 
+    /**
+     * 某日全部清单的分组进度（清单卡片「今日进度 x/y」）：
+     * total = 当天普通任务 + 落在当天的周期任务；done = 普通 isDone + 周期当天有完成记录。
+     */
+    fun observeDayStatsAll(dateKey: String): Flow<List<DayStat>> =
+        combine(
+            todoDao.observeByDateAllGroups(dateKey),
+            completionDao.observeForDate(dateKey),
+        ) { todos, completions ->
+            val doneTodoIds = completions.mapTo(HashSet()) { it.todoId }
+            todos.groupBy { it.groupId }.map { (groupId, list) ->
+                DayStat(
+                    groupId = groupId,
+                    total = list.size,
+                    done = list.count { todo ->
+                        val periodic = todo.durationStart.isNotEmpty() && todo.durationEnd.isNotEmpty()
+                        todo.isDone || (periodic && doneTodoIds.contains(todo.id))
+                    },
+                )
+            }
+        }
+
     /** 新增待办；note/durationMinutes/durationStart/durationEnd/reminderTime/priority 不传即默认值 */
     suspend fun add(
         groupId: Long,
@@ -81,20 +107,25 @@ class TodoRepository(
         durationDays: Int = 0,
         reminderTime: String = "",
         priority: Int = 0,
-    ): Long = todoDao.insert(
-        TodoEntity(
-            groupId = groupId,
-            content = content,
-            date = dateKey,
-            note = note,
-            durationMinutes = durationMinutes,
-            durationStart = durationStart,
-            durationEnd = durationEnd,
-            durationDays = durationDays,
-            reminderTime = reminderTime,
-            priority = priority,
+    ): Long {
+        // 周期任务（跨天）的归属日必须等于 durationStart，避免被跨天引擎当成逾期项挪走
+        val normalizedDate =
+            if (durationStart.isNotEmpty() && durationEnd.isNotEmpty()) durationStart else dateKey
+        return todoDao.insert(
+            TodoEntity(
+                groupId = groupId,
+                content = content,
+                date = normalizedDate,
+                note = note,
+                durationMinutes = durationMinutes,
+                durationStart = durationStart,
+                durationEnd = durationEnd,
+                durationDays = durationDays,
+                reminderTime = reminderTime,
+                priority = priority,
+            )
         )
-    )
+    }
 
     /** 读取单条待办（任务详情页） */
     suspend fun load(id: Long): TodoEntity? = todoDao.getById(id)
@@ -108,7 +139,11 @@ class TodoRepository(
     /** 修改待办内容；调用方保证已 trim 且 1..TODO_MAX_LENGTH 字。 */
     suspend fun updateContent(id: Long, content: String) = todoDao.updateContent(id, content)
 
-    /** 任务详情页整单更新；参数顺序按契约，trim/长度校验由调用方保证。 */
+    /**
+     * 任务详情页整单更新；参数顺序按契约，trim/长度校验由调用方保证。
+     * 周期任务归属日强制 = durationStart；改回普通任务则用传入 date。
+     * 同一事务内顺手清理越界完成记录：区间收缩删越界项，改回普通任务删全部。
+     */
     suspend fun updateTask(
         id: Long,
         content: String,
@@ -119,17 +154,28 @@ class TodoRepository(
         durationEnd: String = "",
         reminderTime: String,
         priority: Int,
-    ) = todoDao.updateTask(
-        id = id,
-        content = content,
-        note = note,
-        date = date,
-        durationMinutes = durationMinutes,
-        durationStart = durationStart,
-        durationEnd = durationEnd,
-        reminderTime = reminderTime,
-        priority = priority,
-    )
+    ) {
+        val periodic = durationStart.isNotEmpty() && durationEnd.isNotEmpty()
+        val normalizedDate = if (periodic) durationStart else date
+        database.withTransaction {
+            todoDao.updateTask(
+                id = id,
+                content = content,
+                note = note,
+                date = normalizedDate,
+                durationMinutes = durationMinutes,
+                durationStart = durationStart,
+                durationEnd = durationEnd,
+                reminderTime = reminderTime,
+                priority = priority,
+            )
+            if (periodic) {
+                completionDao.deleteOutsideRange(id, durationStart, durationEnd)
+            } else {
+                completionDao.deleteAllForTodo(id)
+            }
+        }
+    }
 
     suspend fun setDone(id: Long, done: Boolean) = todoDao.setDone(id, done)
 
@@ -161,6 +207,10 @@ class TodoRepository(
 
     /** 该待办累计完成天数 */
     suspend fun dayDoneCount(todoId: Long): Int = completionDao.countForTodo(todoId)
+
+    /** 区间内完成天数（周期任务 n/N 的 n；日历/详情页用） */
+    suspend fun dayDoneCountInRange(todoId: Long, start: String, end: String): Int =
+        completionDao.countForTodoInRange(todoId, start, end)
 
     /** 某天是否已标记完成 */
     suspend fun isDayDone(todoId: Long, dateKey: String): Boolean =

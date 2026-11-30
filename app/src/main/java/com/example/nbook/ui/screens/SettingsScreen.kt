@@ -53,6 +53,7 @@ import com.example.nbook.data.model.DarkModeOption
 import com.example.nbook.data.repository.ModuleKeys
 import com.example.nbook.reminder.ReminderPermissions
 import com.example.nbook.reminder.ReminderScheduler
+import com.example.nbook.ui.components.NBookAlertDialog
 import com.example.nbook.ui.components.NBookIcons
 import com.example.nbook.ui.components.NBookSheet
 import com.example.nbook.ui.components.NBookSheetRow
@@ -102,6 +103,8 @@ fun SettingsScreen(
     var showDarkModeSheet by remember { mutableStateOf(false) }
     var showCarryOverSheet by remember { mutableStateOf(false) }
     var showPermissionSheet by remember { mutableStateOf(false) }
+    // 「自动删除」是破坏性策略：先二次确认再保存
+    var showAutoDeleteConfirm by remember { mutableStateOf(false) }
 
     // 权限状态在页面回到前台时刷新（用户可能刚在系统设置里改完）
     var permissionTick by remember { mutableIntStateOf(0) }
@@ -198,6 +201,17 @@ fun SettingsScreen(
                     onCheckedChange = { enabled -> toggleModule(ModuleKeys.MUST_DO, enabled) },
                 )
             }
+            // 跨天策略作用范围说明（不追溯历史数据）
+            Text(
+                text = stringResource(R.string.carry_over_scope_hint),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                color = LocalNBookTextTiers.current.secondary,
+                modifier = Modifier.padding(
+                    start = NBookSpacing.lg,
+                    end = NBookSpacing.lg,
+                    top = NBookSpacing.sm,
+                ),
+            )
 
             // 4. 隐私（占位）
             SectionLabel(text = stringResource(R.string.privacy_section))
@@ -260,12 +274,33 @@ fun SettingsScreen(
                     label = carryOverPolicyLabel(policy),
                     selected = uiState.carryOverPolicy == policy,
                     onClick = {
-                        viewModel.setCarryOverPolicy(policy)
                         showCarryOverSheet = false
+                        if (policy == CarryOverPolicy.AUTO_DELETE) {
+                            // 破坏性操作：弹二次确认，确认后才保存
+                            showAutoDeleteConfirm = true
+                        } else {
+                            viewModel.setCarryOverPolicy(policy)
+                        }
                     },
                 )
             }
         }
+    }
+
+    // 跨天策略「自动删除」二次确认
+    if (showAutoDeleteConfirm) {
+        NBookAlertDialog(
+            title = stringResource(R.string.carry_over_auto_delete_confirm_title),
+            message = stringResource(R.string.carry_over_auto_delete_confirm_message),
+            onDismissRequest = { showAutoDeleteConfirm = false },
+            confirmText = stringResource(R.string.save),
+            onConfirm = {
+                viewModel.setCarryOverPolicy(CarryOverPolicy.AUTO_DELETE)
+                showAutoDeleteConfirm = false
+            },
+            dismissText = stringResource(R.string.cancel),
+            danger = true,
+        )
     }
 
     // 权限管理子页（3 项状态 + 跳系统设置；通知已在功能卡「消息通知」行，避免重复）

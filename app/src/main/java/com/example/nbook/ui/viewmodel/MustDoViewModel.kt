@@ -186,6 +186,24 @@ class MustDoViewModel(application: Application) : AndroidViewModel(application) 
         monthFlow.value = YearMonth.now()
     }
 
+    /**
+     * 跨天刷新（refreshTick 调用）：更新今天；
+     * 当前月份包含新的今天 → 保持月份并重算今天格（UI 会因 focusTodayKey 变化重新聚焦），否则不动月份。
+     */
+    fun refreshToday() {
+        val today = LocalDate.now()
+        val todayKey = Dates.key(today)
+        val inMonth = monthFlow.value.year == today.year &&
+            monthFlow.value.monthValue == today.monthValue
+        _uiState.update { state ->
+            state.copy(
+                todayKey = todayKey,
+                todayInMonth = inMonth,
+                cells = state.cells.map { cell -> cell.copy(isToday = cell.dateKey == todayKey) },
+            )
+        }
+    }
+
     // ---- 必做项编辑（长按橙色条目）----
 
     fun openEditDialog(id: Long) {

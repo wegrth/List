@@ -3,11 +3,15 @@ package com.example.nbook.export
 import android.graphics.Bitmap
 import android.net.Uri
 
-/** 单条导出项：文案 + 是否已完成 + 备注（来自 TodoEntity.note，空串表示无备注）。 */
+/**
+ * 单条导出项：文案 + 是否已完成 + 备注 + 标题后缀小标签。
+ * @param subtitle 标题后缀，如周期任务区间「（11.26–01.14）」；空串表示无后缀（默认，旧构造源码兼容）。
+ */
 data class ExportItem(
     val text: String,
     val done: Boolean,
     val note: String = "",
+    val subtitle: String = "",
 )
 
 /** 一个日期分节 = 一个日期 + 该日条目（今日 / 全部导出用）。 */

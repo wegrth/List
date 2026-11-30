@@ -27,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +59,9 @@ import java.time.LocalDate
 /** 网格格高 44dp（契约 §11.4）。 */
 private val CELL_HEIGHT = 44.dp
 
+/** 完成态统一灰（#AFAFAF）：与删除线成套出现。 */
+private val DONE_GREY = Color(0xFFAFAFAF)
+
 /** 选中日胶囊宽 36dp（契约 §11.4）。 */
 private val SELECTED_CAPSULE_WIDTH = 36.dp
 
@@ -72,9 +76,12 @@ fun CalendarScreen(
     onBack: () -> Unit,
     onOpenTask: (Long) -> Unit,
     onAddTask: (dateKey: String) -> Unit,
+    refreshTick: Int = 0,
     viewModel: CalendarViewModel = viewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    // 跨天刷新：重新取今天（用户没手动选日期时选中日跟随今天）
+    LaunchedEffect(refreshTick) { viewModel.refresh() }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -404,7 +411,8 @@ private fun CalendarTaskCard(
             Text(
                 text = task.content,
                 style = MaterialTheme.typography.bodyLarge, // 16sp（契约 §11.4 主标题）
-                color = if (task.isDone) moduleMutedText() else modulePrimaryText(),
+                // 完成态与删除线成套出现：完成文字必须是 #AFAFAF 灰
+                color = if (task.isDone) DONE_GREY else modulePrimaryText(),
                 textDecoration = if (task.isDone) TextDecoration.LineThrough else TextDecoration.None,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,

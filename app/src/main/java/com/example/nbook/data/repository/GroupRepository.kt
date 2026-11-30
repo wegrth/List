@@ -1,20 +1,19 @@
 package com.example.nbook.data.repository
 
 import com.example.nbook.data.dao.GroupDao
-import com.example.nbook.data.dao.TodoDao
 import com.example.nbook.data.entity.GroupEntity
 import com.example.nbook.data.model.GroupSummary
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 
-/** 清单仓储：清单列表 + 今日进度汇总 */
+/** 清单仓储：清单列表 + 今日进度汇总（含当天覆盖的周期任务） */
 class GroupRepository(
     private val groupDao: GroupDao,
-    private val todoDao: TodoDao,
+    private val todoRepository: TodoRepository,
 ) {
     /** 按 createdAt 升序；当日无待办的清单 done=0 total=0 */
     fun observeSummaries(dateKey: String): Flow<List<GroupSummary>> =
-        groupDao.observeAll().combine(todoDao.observeDayStats(dateKey)) { groups, stats ->
+        groupDao.observeAll().combine(todoRepository.observeDayStatsAll(dateKey)) { groups, stats ->
             val statByGroup = stats.associateBy { it.groupId }
             groups.map { group ->
                 val stat = statByGroup[group.id]

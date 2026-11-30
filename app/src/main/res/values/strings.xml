@@ -142,6 +142,9 @@
     <string name="settings_section_general">通用</string>
     <string name="settings_section_permissions">提醒权限</string>
     <string name="settings_section_about">关于</string>
+    <string name="carry_over_auto_delete_confirm_title">自动删除</string>
+    <string name="carry_over_auto_delete_confirm_message">切换后，跨天时未完成的任务将被永久删除，且无法恢复。仅对切换之后产生的逾期任务生效。</string>
+    <string name="carry_over_scope_hint">跨天策略仅对切换之后产生的逾期任务生效</string>
     <string name="carry_over_row">跨天策略</string>
     <string name="perm_notification">通知</string>
     <string name="perm_exact_alarm">精确闹钟</string>

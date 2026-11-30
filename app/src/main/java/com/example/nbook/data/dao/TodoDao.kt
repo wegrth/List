@@ -19,11 +19,9 @@ interface TodoDao {
     @Query("SELECT * FROM todos WHERE groupId = :groupId ORDER BY date DESC, createdAt ASC, id ASC")
     suspend fun getAllForGroup(groupId: Long): List<TodoEntity>
 
-    @Query("SELECT * FROM todos WHERE date < :todayKey AND isDone = 0")
+    /** 逾期未完成（普通任务）：周期任务不属于跨天处理对象，必须排除，否则会被改 date 甚至删除 */
+    @Query("SELECT * FROM todos WHERE date < :todayKey AND isDone = 0 AND (durationStart = '' OR durationEnd = '')")
     suspend fun overdueOpen(todayKey: String): List<TodoEntity>
-
-    @Query("SELECT groupId, COUNT(*) AS total, SUM(CASE WHEN isDone = 1 THEN 1 ELSE 0 END) AS done FROM todos WHERE date = :date GROUP BY groupId")
-    fun observeDayStats(date: String): Flow<List<DayStat>>
 
     @Insert
     suspend fun insert(todo: TodoEntity): Long

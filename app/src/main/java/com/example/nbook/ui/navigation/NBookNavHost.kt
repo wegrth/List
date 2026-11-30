@@ -240,6 +240,8 @@ fun NBookApp(refreshTick: Int = 0, startTab: String? = null) {
                 MustDoScreen(
                     tabs = tabs,
                     onTabSelected = onTabSelected,
+                    // 跨天 / 回到前台后重取今天
+                    refreshTick = refreshTick,
                     // 月历格子 → 当天任务列表 → 任务详情（契约 §18 配合）
                     onOpenTask = { todoId ->
                         navController.navigate(Routes.taskDetail(todoId))
@@ -272,6 +274,7 @@ fun NBookApp(refreshTick: Int = 0, startTab: String? = null) {
             }
             composable(route = Routes.CALENDAR) {
                 CalendarScreen(
+                    refreshTick = refreshTick,
                     onBack = { navController.popBackStack() },
                     onOpenTask = { todoId -> navController.navigate(Routes.taskDetail(todoId)) },
                     onAddTask = { dateKey ->

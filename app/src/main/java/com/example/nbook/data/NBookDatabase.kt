@@ -32,7 +32,7 @@ import com.example.nbook.data.entity.TodoEntity
         MustDoEntity::class,
         TodoDayCompletionEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class NBookDatabase : RoomDatabase() {
@@ -108,13 +108,28 @@ abstract class NBookDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v6 → v7：纯数据修复（不改表结构，幂等），修跨天引擎误把周期任务当逾期项挪走 date 的脏数据。
+         * a. 周期任务归属日必须 = durationStart；
+         * b. 普通任务不应有每日完成记录；
+         * c. 周期任务的完成记录必须落在 durationStart..durationEnd 内。
+         */
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `settings` ADD COLUMN `carryOverEffectiveDate` TEXT")
+                db.execSQL("UPDATE todos SET date = durationStart WHERE durationStart != '' AND durationEnd != '' AND date != durationStart")
+                db.execSQL("DELETE FROM todo_day_completions WHERE todoId IN (SELECT id FROM todos WHERE durationStart = '' OR durationEnd = '')")
+                db.execSQL("DELETE FROM todo_day_completions WHERE todoId IN (SELECT id FROM todos WHERE durationStart != '' AND durationEnd != '') AND (date < (SELECT durationStart FROM todos t WHERE t.id = todoId) OR date > (SELECT durationEnd FROM todos t WHERE t.id = todoId))")
+            }
+        }
+
         fun get(context: Context): NBookDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     NBookDatabase::class.java,
                     DB_NAME,
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .build()
                     .also { instance = it }
             }

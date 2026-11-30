@@ -7,6 +7,7 @@ import com.example.nbook.data.model.CarryOverPolicy
 import com.example.nbook.data.model.DarkModeOption
 import com.example.nbook.data.model.carryOverPolicyOf
 import com.example.nbook.data.model.darkModeOf
+import com.example.nbook.data.util.Dates
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -16,14 +17,18 @@ class SettingsRepository(private val settingDao: SettingDao) {
 
     suspend fun current(): AppSettings = settingDao.get().toAppSettings()
 
-    /** 清空 lastRolloverDate，允许新策略当日重新评估 */
+    /**
+     * 切换跨天策略：保留 lastRolloverDate（不清空），写入生效日 = 今天。
+     * 生效日之前的历史未完成项不再被追溯顺延/删除，避免"改个设置数据自己变了"。
+     */
     suspend fun setCarryOverPolicy(policy: CarryOverPolicy) {
         val current = settingDao.get()
         settingDao.upsert(
             SettingEntity(
                 carryOverPolicy = policy.name,
                 darkMode = current?.darkMode ?: DarkModeOption.FOLLOW_SYSTEM.name,
-                lastRolloverDate = null,
+                lastRolloverDate = current?.lastRolloverDate,
+                carryOverEffectiveDate = Dates.key(),
             )
         )
     }
@@ -35,6 +40,7 @@ class SettingsRepository(private val settingDao: SettingDao) {
                 carryOverPolicy = current?.carryOverPolicy ?: CarryOverPolicy.CARRY_OVER.name,
                 darkMode = mode.name,
                 lastRolloverDate = current?.lastRolloverDate,
+                carryOverEffectiveDate = current?.carryOverEffectiveDate,
             )
         )
     }
@@ -43,5 +49,6 @@ class SettingsRepository(private val settingDao: SettingDao) {
         carryOverPolicy = carryOverPolicyOf(this?.carryOverPolicy),
         darkMode = darkModeOf(this?.darkMode),
         lastRolloverDate = this?.lastRolloverDate,
+        carryOverEffectiveDate = this?.carryOverEffectiveDate,
     )
 }

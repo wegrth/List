@@ -30,3 +30,13 @@ dist/
 
 # Verification screenshots / design references (not source assets)
 docs/验证截图/
+
+# temp forensic
+temp_*.py
+.*.py
+build*.log
+
+# local db snapshots
+*.db
+*.db-shm
+*.db-wal

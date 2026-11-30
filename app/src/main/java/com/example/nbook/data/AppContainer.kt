@@ -12,8 +12,8 @@ import com.example.nbook.data.rollover.CarryOverEngine
 /** 依赖容器：集中构造数据库、仓储与跨天引擎 */
 class AppContainer(context: Context) {
     val database: NBookDatabase = NBookDatabase.get(context)
-    val groupRepository: GroupRepository = GroupRepository(database.groupDao(), database.todoDao())
-    val todoRepository: TodoRepository = TodoRepository(database.todoDao(), database.todoDayCompletionDao())
+    val todoRepository: TodoRepository = TodoRepository(database, database.todoDao(), database.todoDayCompletionDao())
+    val groupRepository: GroupRepository = GroupRepository(database.groupDao(), todoRepository)
     val settingsRepository: SettingsRepository = SettingsRepository(database.settingDao())
     val moduleRepository: ModuleRepository = ModuleRepository(database.moduleDao())
     val reminderRepository: ReminderRepository = ReminderRepository(database.reminderDao())

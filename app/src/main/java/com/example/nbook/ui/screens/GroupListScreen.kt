@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -80,6 +81,7 @@ import com.example.nbook.export.ExportContent
 import com.example.nbook.export.ExportGroup
 import com.example.nbook.export.ExportItem
 import com.example.nbook.export.ExportMode
+import com.example.nbook.export.ExportPeriod
 import com.example.nbook.export.ExportRequest
 import com.example.nbook.export.ExportResult
 import com.example.nbook.export.TodoImageExporter
@@ -151,6 +153,8 @@ fun GroupListScreen(
 
     // 日期栏所选日期（契约 §15.1）：默认今天，rememberSaveable 保证旋转后保留
     var selectedDateKey by rememberSaveable { mutableStateOf(Dates.key()) }
+    // 记录「上次已知的今天」：跨午夜后若用户还停在旧今天，自动推进到新的今天
+    val lastKnownToday = remember { mutableStateOf(Dates.key()) }
     var showDatePicker by remember { mutableStateOf(false) }
 
     // 列表与分组计数跟随所选日期（契约 §15.2）
@@ -214,7 +218,14 @@ fun GroupListScreen(
             val exportGroups = groups.map { group ->
                 val items = container.todoRepository.loadAllForGroup(group.groupId)
                     .map { todo ->
-                        ExportItem(text = todo.content, done = todo.isDone, note = todo.note)
+                        ExportItem(
+                            text = todo.content,
+                            done = ExportPeriod.exportDone(
+                                todo.durationStart, todo.durationEnd, todo.isDone,
+                            ),
+                            note = todo.note,
+                            subtitle = ExportPeriod.titleSuffix(todo.durationStart, todo.durationEnd),
+                        )
                     }
                 val heading = if (singleGroup && title == group.name) "" else group.name
                 ExportGroup(title = heading, items = items)
@@ -257,11 +268,14 @@ fun GroupListScreen(
     // 底栏由根级统一渲染：选择态时隐藏
     LaunchedEffect(selectionMode) { onSelectionModeChange(selectionMode) }
 
-    // 进入页面 / 跨天触发：仅今天执行跨天处理（历史日期纯只读，契约 §15.2）
-    LaunchedEffect(refreshTick, selectedDateKey) {
-        if (selectedDateKey == Dates.key()) {
-            runCatching { container.carryOverEngine.applyIfNeeded() }
+    // 跨天刷新：若用户停留在「当时今天」，跟随推进到新的今天；跨天处理无条件执行（引擎幂等，历史日期也安全）
+    LaunchedEffect(refreshTick) {
+        val today = Dates.key()
+        if (selectedDateKey == lastKnownToday.value) {
+            selectedDateKey = today
         }
+        lastKnownToday.value = today
+        runCatching { container.carryOverEngine.applyIfNeeded() }
     }
 
     // 选中分组被删除时回到「全部」
@@ -936,7 +950,8 @@ private fun TaskRow(
                 Text(
                     text = todo.content,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = if (checked) textTiers.hint else textTiers.title,
+                    // 完成态文字统一 #AFAFAF；删除线只在完成时出现
+                    color = if (checked) androidx.compose.ui.graphics.Color(0xFFAFAFAF) else textTiers.title,
                     textDecoration = if (checked) TextDecoration.LineThrough else null,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -966,7 +981,12 @@ private fun TaskRow(
                 val color = NBookCategoryColors[groupIndex % NBookCategoryColors.size]
                 if (todo.isCycleTask()) {
                     // 契约 §17B：环形进度包住学科标签，环下显示 n/N
-                    CycleRingGroupChip(todo = todo, label = groupName, color = color)
+                    CycleRingGroupChip(
+                        todo = todo,
+                        label = groupName,
+                        color = color,
+                        refreshKey = checked,
+                    )
                 } else {
                     TaskChip(text = groupName, color = color)
                 }
@@ -1003,16 +1023,31 @@ private fun TimeoutBadge() {
  * 标签文字在环中心（淡色圆角 4dp 底、12sp），「n/N」在环下 10sp #AFAFAF。
  */
 @Composable
-private fun CycleRingGroupChip(todo: TodoEntity, label: String, color: androidx.compose.ui.graphics.Color) {
+private fun CycleRingGroupChip(
+    todo: TodoEntity,
+    label: String,
+    color: androidx.compose.ui.graphics.Color,
+    refreshKey: Any? = null,
+) {
     val context = LocalContext.current
     val container = remember(context) {
         (context.applicationContext as NBookApplication).container
     }
-    val completions by remember(todo.id) {
-        container.todoRepository.observeCompletions(todo.id)
-    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val total = todo.cycleTotalDays()
-    val done = if (total > 0) completions.size.coerceAtMost(total) else 0
+    // 区间内完成次数（dayDoneCountInRange），避免全量计数虚高；refreshKey 变化（勾选态）时重算
+    val done by produceState(initialValue = 0, todo.id, total, refreshKey) {
+        value = if (total > 0) {
+            runCatching {
+                container.todoRepository.dayDoneCountInRange(
+                    todo.id,
+                    todo.durationStart,
+                    todo.durationEnd,
+                )
+            }.getOrDefault(0).coerceAtMost(total)
+        } else {
+            0
+        }
+    }
     val fraction = if (total > 0) done.toFloat() / total else 0f
     val dark = LocalNBookDarkTheme.current
     val track = if (dark) NBookRingTrackDark else NBookRingTrackLight

@@ -10,4 +10,6 @@ data class SettingEntity(
     val carryOverPolicy: String = "CARRY_OVER",
     val darkMode: String = "FOLLOW_SYSTEM",
     val lastRolloverDate: String? = null,
+    /** 跨天策略生效日期（YYYY-MM-DD）：切换策略时写入当天，早于该日的历史项不再被追溯处理 */
+    val carryOverEffectiveDate: String? = null,
 )

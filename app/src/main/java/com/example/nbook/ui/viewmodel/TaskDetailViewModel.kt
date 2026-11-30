@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.example.nbook.NBookApplication
+import com.example.nbook.data.entity.TodoDayCompletionEntity
 import com.example.nbook.data.util.Dates
 import com.example.nbook.reminder.ReminderScheduler
 import java.time.temporal.ChronoUnit
@@ -38,7 +39,7 @@ data class TaskDetailUiState(
     val durationEnd: String = "",
     /** 周期任务区间天数 N（非周期 = 0）。 */
     val rangeDays: Int = 0,
-    /** 周期任务已完成天数 n（completions 条数）。 */
+    /** 周期任务已完成天数 n（仅统计 durationStart..durationEnd 区间内的 completion）。 */
     val completionCount: Int = 0,
     val reminderTime: String = "",
     val priority: Int = 0,
@@ -81,6 +82,9 @@ class TaskDetailViewModel(
     private val navTodoId: Long? = savedStateHandle.get<Long>(NAV_ARG_TODO_ID)
     private var startedId: Long? = null
 
+    /** 该任务全部 completion 缓存；进度 n 只统计当前区间（durationStart..durationEnd）内的日期。 */
+    private var completionsCache: List<TodoDayCompletionEntity> = emptyList()
+
     private val _uiState = MutableStateFlow(TaskDetailUiState())
     val uiState: StateFlow<TaskDetailUiState> = _uiState.asStateFlow()
 
@@ -117,13 +121,12 @@ class TaskDetailViewModel(
                 reminderTime = todo.reminderTime,
                 priority = todo.priority,
                 groupId = todo.groupId,
-            )
-            // 周期任务进度 n：completions 条数（契约 §16.4-B，完成态以 completions 为准）
-            if (rangeDays > 0) {
-                launch {
-                    todoRepository.observeCompletions(todo.id).collect { completions ->
-                        _uiState.update { state -> state.copy(completionCount = completions.size) }
-                    }
+            ).withRangeProgress()
+            // 周期任务进度 n：区间内 completion 条数（契约 §16.4-B；区间外历史记录不计，避免虚高）
+            launch {
+                todoRepository.observeCompletions(todo.id).collect { completions ->
+                    completionsCache = completions
+                    _uiState.update { state -> state.withRangeProgress() }
                 }
             }
             // 所属清单名 + 分类色索引（按清单列表顺序取模，契约 §11.1 分类色）
@@ -187,7 +190,7 @@ class TaskDetailViewModel(
                 durationMinutes = minutes.coerceIn(0, TASK_DURATION_MAX_MINUTES),
                 durationStart = "",
                 durationEnd = "",
-            )
+            ).withRangeProgress()
         }
         persist()
     }
@@ -199,7 +202,7 @@ class TaskDetailViewModel(
                 durationStart = startKey,
                 durationEnd = endKey,
                 durationMinutes = 0,
-            )
+            ).withRangeProgress()
         }
         persist()
     }
@@ -207,7 +210,7 @@ class TaskDetailViewModel(
     /** 清除持续时间（分钟与日期区间都清空）。 */
     fun clearDuration() {
         _uiState.update { state ->
-            state.copy(durationMinutes = 0, durationStart = "", durationEnd = "")
+            state.copy(durationMinutes = 0, durationStart = "", durationEnd = "").withRangeProgress()
         }
         persist()
     }
@@ -267,6 +270,17 @@ class TaskDetailViewModel(
             priority = state.priority,
         )
         reschedule()
+    }
+
+    /** 用当前区间重算 n/N：n = 区间内 completion 数，N = 区间天数（非周期为 0）。 */
+    private fun TaskDetailUiState.withRangeProgress(): TaskDetailUiState {
+        val days = periodicRangeDays(durationStart, durationEnd)
+        val count = if (days > 0) {
+            completionsCache.count { it.date >= durationStart && it.date <= durationEnd }
+        } else {
+            0
+        }
+        return copy(rangeDays = days, completionCount = count)
     }
 
     /** 周期任务区间天数：起止日均非空时 = end - start + 1，否则 0（契约 §16.4-B）。 */

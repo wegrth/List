@@ -54,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -72,7 +73,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.nbook.NBookApplication
 import com.example.nbook.R
 import com.example.nbook.data.entity.TodoEntity
 import com.example.nbook.export.ExportMode
@@ -369,6 +369,8 @@ fun GroupDetailScreen(
                             },
                             onDelete = { viewModel.deleteTodo(todo.id) },
                             onEdit = { onOpenTask(todo.id) },
+                            cycleRefreshKey = dayCompletions,
+                            cycleDoneProvider = { target -> viewModel.progressDone(target) },
                             modifier = Modifier.animateItem(),
                         )
                     }
@@ -491,6 +493,9 @@ private fun SwipeRevealTodoRow(
     onToggle: () -> Unit,
     onDelete: () -> Unit,
     onEdit: () -> Unit,
+    /** 周期任务进度：刷新键（完成集合变化时重算）与区间计数提供器（避免子 composable 持有 ViewModel）。 */
+    cycleRefreshKey: Any? = null,
+    cycleDoneProvider: suspend (TodoEntity) -> Int = { _ -> 0 },
     modifier: Modifier = Modifier,
 ) {
     val textTiers = LocalNBookTextTiers.current
@@ -569,7 +574,8 @@ private fun SwipeRevealTodoRow(
             Text(
                 text = todo.content,
                 style = MaterialTheme.typography.bodyLarge,
-                color = if (checked) textTiers.hint else textTiers.body,
+                // 完成态文字统一 #AFAFAF；删除线只在完成时出现
+                color = if (checked) androidx.compose.ui.graphics.Color(0xFFAFAFAF) else textTiers.body,
                 textDecoration = if (checked) TextDecoration.LineThrough else null,
                 modifier = Modifier
                     .weight(1f)
@@ -579,7 +585,12 @@ private fun SwipeRevealTodoRow(
                 DetailTimeoutBadge()
             }
             if (cycleTotalDays > 0) {
-                DetailCycleProgress(todoId = todo.id, total = cycleTotalDays)
+                DetailCycleProgress(
+                    todo = todo,
+                    total = cycleTotalDays,
+                    refreshKey = cycleRefreshKey,
+                    doneProvider = cycleDoneProvider,
+                )
                 Spacer(modifier = Modifier.width(NBookSpacing.xs))
             }
             TopBarIconButton(onClick = onDelete) {
@@ -822,17 +833,17 @@ private fun DetailTimeoutBadge() {
     }
 }
 
-/** 周期任务进度 n/N（分组页，契约 §16.4B）。 */
+/** 周期任务进度 n/N（分组页，契约 §16.4B）：done 用区间计数 dayDoneCountInRange，避免全量计数虚高。 */
 @Composable
-private fun DetailCycleProgress(todoId: Long, total: Int) {
-    val context = LocalContext.current
-    val container = remember(context) {
-        (context.applicationContext as NBookApplication).container
+private fun DetailCycleProgress(
+    todo: TodoEntity,
+    total: Int,
+    refreshKey: Any?,
+    doneProvider: suspend (TodoEntity) -> Int,
+) {
+    val done by produceState(initialValue = 0, todo.id, total, refreshKey) {
+        value = runCatching { doneProvider(todo) }.getOrDefault(0).coerceAtMost(total)
     }
-    val completions by remember(todoId) {
-        container.todoRepository.observeCompletions(todoId)
-    }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val done = completions.size.coerceAtMost(total)
     val textTiers = LocalNBookTextTiers.current
     Text(
         text = stringResource(R.string.task_progress_count, done, total),

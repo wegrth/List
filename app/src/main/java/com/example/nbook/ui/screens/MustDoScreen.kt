@@ -50,7 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -162,11 +162,14 @@ fun MustDoScreen(
     tabs: List<NBookTab>,
     onTabSelected: (NBookTab) -> Unit,
     onOpenTask: (Long) -> Unit = {},
+    refreshTick: Int = 0,
     viewModel: MustDoViewModel = viewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val editState by viewModel.editState.collectAsStateWithLifecycle()
     val addState by viewModel.addState.collectAsStateWithLifecycle()
+    // 跨天刷新：refreshTick 变化时更新今天（月份内含今天则保持月份并重新聚焦）
+    LaunchedEffect(refreshTick) { viewModel.refreshToday() }
     var selectedCell by remember { mutableStateOf<MonthCell?>(null) }
     var timePickerTarget by remember { mutableStateOf(TimePickerTarget.NONE) }
     var focusTick by remember { mutableStateOf(0) }
@@ -388,10 +391,15 @@ private fun MonthRow(
     }
 }
 
-/** 预计算的 chip 文本与底色（Canvas 直接绘制，避免每帧 measure）。 */
+/**
+ * 预计算的 chip 文本与底色（Canvas 直接绘制，避免每帧 measure）。
+ * done / textWidth 显式保存：删除线由绘制阶段用 drawLine 画，不依赖 TextStyle.textDecoration 与量测结果复用。
+ */
 private class ChipVisual(
     val layout: TextLayoutResult,
     val background: Color,
+    val done: Boolean,
+    val textWidth: Float,
 )
 
 /** 预计算的单元格文本（日期 / chip / 溢出「+n」）。 */
@@ -419,7 +427,7 @@ private fun ZoomableMonthTable(
     onMustDoLongPress: (Long) -> Unit,
 ) {
     val density = LocalDensity.current
-    val context = LocalContext.current
+    val res = LocalResources.current
     val dark = LocalNBookDarkTheme.current
     val primary = MaterialTheme.colorScheme.primary
     val onBackground = MaterialTheme.colorScheme.onBackground
@@ -449,7 +457,7 @@ private fun ZoomableMonthTable(
     val chipTextMax = (cellW - cellPad * 2f - chipPadH * 2f).toInt().coerceAtLeast(1)
     val dateTextMax = (cellW - cellPad * 2f).toInt().coerceAtLeast(1)
 
-    val headerLayouts = remember(todayColumn, primary, onSurfaceVariant, textMeasurer) {
+    val headerLayouts = remember(todayColumn, primary, onSurfaceVariant, textMeasurer, res) {
         WEEKDAY_HEADER_RES.mapIndexed { index, labelRes ->
             val color = when {
                 todayColumn == index -> primary
@@ -457,13 +465,22 @@ private fun ZoomableMonthTable(
                 else -> onSurfaceVariant
             }
             textMeasurer.measure(
-                text = AnnotatedString(context.getString(labelRes)),
+                text = AnnotatedString(res.getString(labelRes)),
                 style = TextStyle(fontSize = 12.sp, color = color),
             )
         }
     }
 
-    val cellVisuals = remember(cells, dark, primary, onBackground, onSurfaceVariant, textMeasurer, cellW) {
+    val cellVisuals = remember(
+        cells,
+        dark,
+        primary,
+        onBackground,
+        onSurfaceVariant,
+        textMeasurer,
+        cellW,
+        res,
+    ) {
         cells.map { cell ->
             val dateColor = if (cell.inMonth) onBackground else onBackground.copy(alpha = 0.35f)
             val dateLayout = textMeasurer.measure(
@@ -486,23 +503,28 @@ private fun ZoomableMonthTable(
                         DayEntryKind.MUST_DO -> MUST_DO_ORANGE
                     }
                 }
+                // 只量测纯文本：删除线不在 TextStyle 里（避免量测结果复用/装饰泄漏），绘制时显式画线
                 val layout = textMeasurer.measure(
                     text = AnnotatedString(entry.title),
                     style = TextStyle(
                         fontSize = 12.sp,
                         color = chipColor,
-                        textDecoration = if (entry.done) TextDecoration.LineThrough else null,
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     constraints = Constraints(maxWidth = chipTextMax),
                 )
-                ChipVisual(layout = layout, background = chipColor.copy(alpha = 0.14f))
+                ChipVisual(
+                    layout = layout,
+                    background = chipColor.copy(alpha = 0.14f),
+                    done = entry.done,
+                    textWidth = layout.size.width.toFloat(),
+                )
             }
             val overflowCount = cell.entries.size - CELL_MAX_ENTRIES
             val overflowLayout = if (overflowCount > 0) {
                 textMeasurer.measure(
-                    text = AnnotatedString(context.getString(R.string.mustdo_more, overflowCount)),
+                    text = AnnotatedString(res.getString(R.string.mustdo_more, overflowCount)),
                     style = TextStyle(fontSize = 10.sp, color = onSurfaceVariant),
                 )
             } else {
@@ -690,20 +712,35 @@ private fun ZoomableMonthTable(
                         )
                     }
                     var chipTop = top + cellPad + dateRowH + chipGap
-                    visual.chips.forEach { chip ->
+                    val takenEntries = cell.entries.take(CELL_MAX_ENTRIES)
+                    visual.chips.forEachIndexed { chipIndex, chip ->
                         drawRoundRect(
                             color = chip.background,
                             topLeft = Offset(left + cellPad, chipTop),
                             size = Size(cellW - cellPad * 2f, chipH),
                             cornerRadius = CornerRadius(chipRadius, chipRadius),
                         )
+                        val chipTextLeft = left + cellPad + chipPadH
                         drawText(
                             textLayoutResult = chip.layout,
                             topLeft = Offset(
-                                left + cellPad + chipPadH,
+                                chipTextLeft,
                                 chipTop + (chipH - chip.layout.size.height) / 2f,
                             ),
                         )
+                        // 已完成：文字垂直中线画删除线（done 取 live cell.entries，颜色固定 DONE_GREY）
+                        val entryDone = takenEntries.getOrNull(chipIndex)?.done ?: chip.done
+                        if (entryDone) {
+                            drawLine(
+                                color = DONE_GREY,
+                                start = Offset(chipTextLeft, chipTop + chipH / 2f),
+                                end = Offset(
+                                    chipTextLeft + chip.textWidth.coerceAtMost(chipTextMax.toFloat()),
+                                    chipTop + chipH / 2f,
+                                ),
+                                strokeWidth = lineWidth,
+                            )
+                        }
                         chipTop += chipH + chipGap
                     }
                 }
@@ -744,7 +781,8 @@ private fun DayTasksSheet(
             )
         } else {
             cell.entries.forEach { entry ->
-                val color = entryColor(entry)
+                // 完成态与删除线成套出现：done 时色条也必须用完成灰，不能是状态色
+                val color = if (entry.done) DONE_GREY else entryColor(entry)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

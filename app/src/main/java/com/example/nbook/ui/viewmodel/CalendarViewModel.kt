@@ -78,6 +78,9 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     private val selectedFlow = MutableStateFlow(LocalDate.now())
     private val filterFlow = MutableStateFlow(CalendarFilter.TODAY)
 
+    /** 用户是否手动选过日期：没选过时跨天自动跟随今天。 */
+    private var userPickedDate = false
+
     private val _uiState = MutableStateFlow(CalendarUiState())
     val uiState: StateFlow<CalendarUiState> = _uiState.asStateFlow()
 
@@ -142,6 +145,7 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun selectDate(date: LocalDate) {
+        userPickedDate = true
         selectedFlow.value = date
     }
 
@@ -149,12 +153,29 @@ class CalendarViewModel(application: Application) : AndroidViewModel(application
         filterFlow.value = filter
     }
 
+    /**
+     * 跨天刷新（refreshTick 调用）：重新取今天。
+     * 只有用户没手动选过日期时，才把 selectedDate（及月份）跟到今天。
+     */
+    fun refresh() {
+        val today = LocalDate.now()
+        val todayMonth = YearMonth.from(today)
+        _uiState.update { state -> state.copy(today = today) }
+        if (!userPickedDate) {
+            if (monthFlow.value != todayMonth) monthFlow.value = todayMonth
+            if (selectedFlow.value != today) selectedFlow.value = today
+        }
+    }
+
     private suspend fun toTaskItem(todo: TodoEntity, groups: Map<Long, CalendarGroup>): CalendarTaskItem {
         val group = groups[todo.groupId]
         val rangeDays = periodicRangeDays(todo.durationStart, todo.durationEnd)
         // 周期任务副标题显示「n/N」（契约 §16.4-B：n = 已完成天数，N = 区间天数）
         val subtitle = if (rangeDays > 0) {
-            val doneCount = runCatching { todoRepository.dayDoneCount(todo.id) }.getOrDefault(0)
+            // n = 区间内完成天数（data-core v7：dayDoneCountInRange，区间外历史 completion 不计）
+            val doneCount = runCatching {
+                todoRepository.dayDoneCountInRange(todo.id, todo.durationStart, todo.durationEnd)
+            }.getOrDefault(0)
             app.getString(R.string.task_detail_progress_value, doneCount, rangeDays)
         } else {
             subtitleFor(todo)

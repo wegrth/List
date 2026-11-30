@@ -207,9 +207,9 @@ private class RenderSession(private val request: ExportRequest) {
     private val noteLineHeight: Float = lineHeightOf(notePaint)
     private val footerLineHeight: Float = lineHeightOf(footerPaint)
 
-    /** 折行一条待办：标题（不截断）+ 备注（完整折行，不截断）。 */
+    /** 折行一条待办：标题 + 可选后缀小标签（同行拼接，不截断）+ 备注（完整折行，不截断）。 */
     private fun itemBlockOf(item: ExportItem): ItemBlock = ItemBlock(
-        titleLines = wrapText(item.text, itemPaint, itemTextWidth),
+        titleLines = wrapText(item.text + item.subtitle, itemPaint, itemTextWidth),
         noteLines = wrapNote(item.note, notePaint, itemTextWidth),
         done = item.done,
     )

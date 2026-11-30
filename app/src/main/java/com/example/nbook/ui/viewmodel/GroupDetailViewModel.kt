@@ -11,6 +11,7 @@ import com.example.nbook.data.util.Dates
 import com.example.nbook.export.ExportItem
 import com.example.nbook.export.ExportContent
 import com.example.nbook.export.ExportMode
+import com.example.nbook.export.ExportPeriod
 import com.example.nbook.export.ExportRequest
 import com.example.nbook.export.ExportResult
 import com.example.nbook.export.ExportSection
@@ -25,6 +26,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 
 /** 清单详情页 UI 状态。 */
 data class GroupDetailUiState(
@@ -70,19 +73,24 @@ class GroupDetailViewModel(
     private val groupId: Long = savedStateHandle.get<Long>(NAV_ARG_GROUP_ID)
         ?: throw IllegalArgumentException("缺少导航参数 groupId")
 
-    /** 所选日期（契约 §15.4）：路由可选 query date，缺省 = 今天。 */
-    private val dateKey: String = savedStateHandle.get<String>(NAV_ARG_DATE)
-        .orEmpty()
-        .ifBlank { Dates.key() }
+    /** 路由显式传入的日期（空串 = 未指定，跟随今天）。 */
+    private val routeDate: String = savedStateHandle.get<String>(NAV_ARG_DATE).orEmpty()
 
-    private val dateKeyFlow = MutableStateFlow(dateKey)
+    /**
+     * 当前展示日期（契约 §15.4）：路由显式日期保持固定；未指定时跟随「今天」，
+     * 跨午夜后由 refresh() 推进到新的今天并重新订阅 observeByDate。
+     */
+    private val dateKeyFlow = MutableStateFlow(routeDate.ifBlank { Dates.key() })
+
+    /** 当前展示日期（只读）。 */
+    private val currentDateKey: String get() = dateKeyFlow.value
 
     private val _uiState = MutableStateFlow(GroupDetailUiState())
     val uiState: StateFlow<GroupDetailUiState> = _uiState.asStateFlow()
 
     /** 该日已完成 todoId 集合（周期任务完成态以 completions 为准，契约 §16.4B）。 */
-    val dayCompletions: StateFlow<Set<Long>> = todoRepository
-        .observeCompletionsOnDate(dateKey)
+    val dayCompletions: StateFlow<Set<Long>> = dateKeyFlow
+        .flatMapLatest { key -> todoRepository.observeCompletionsOnDate(key) }
         .map { list -> list.map { it.todoId }.toSet() }
         .stateIn(
             scope = viewModelScope,
@@ -117,15 +125,39 @@ class GroupDetailViewModel(
         }
     }
 
-    /** 进入详情页刷新：仅当所选日期是今天时执行跨天处理（历史日期纯只读）。 */
+    /**
+     * 进入详情页 / 跨天刷新：
+     * 路由未显式指定日期时，若「今天」已变化则推进订阅日期（跨午夜不卡在昨天）；
+     * 跨天处理只在展示今天时执行（历史日期纯只读，引擎本身幂等）。
+     */
     fun refresh() {
         viewModelScope.launch {
-            if (dateKey == Dates.key()) {
+            val today = Dates.key()
+            if (routeDate.isEmpty() && dateKeyFlow.value != today) {
+                dateKeyFlow.value = today
+            }
+            if (dateKeyFlow.value == today) {
                 runCatching { carryOverEngine.applyIfNeeded() }
             }
-            dateKeyFlow.value = dateKey
         }
     }
+
+    /** 周期任务区间内已完成次数（data-core dayDoneCountInRange，避免全量计数虚高）。 */
+    suspend fun progressDone(todo: TodoEntity): Int = runCatching {
+        todoRepository.dayDoneCountInRange(todo.id, todo.durationStart, todo.durationEnd)
+    }.getOrDefault(0)
+
+    /** 周期任务区间总次数 = 起止日期闭区间天数。 */
+    fun progressTotal(todo: TodoEntity): Int = runCatching {
+        if (todo.durationStart.isEmpty() || todo.durationEnd.isEmpty()) {
+            0
+        } else {
+            (ChronoUnit.DAYS.between(
+                LocalDate.parse(todo.durationStart),
+                LocalDate.parse(todo.durationEnd),
+            ) + 1L).toInt()
+        }
+    }.getOrDefault(0)
 
     // ---- 待办操作 ----
 
@@ -133,7 +165,7 @@ class GroupDetailViewModel(
         val text = content.trim()
         if (text.isEmpty() || text.length > TODO_MAX_LENGTH) return
         viewModelScope.launch {
-            todoRepository.add(groupId, text, dateKey)
+            todoRepository.add(groupId, text, currentDateKey)
         }
     }
 
@@ -145,15 +177,15 @@ class GroupDetailViewModel(
     fun toggleCycleDone(id: Long, doneOnDate: Boolean) {
         viewModelScope.launch {
             if (doneOnDate) {
-                todoRepository.unmarkDayDone(id, dateKey)
+                todoRepository.unmarkDayDone(id, currentDateKey)
             } else {
-                todoRepository.markDayDone(id, dateKey)
+                todoRepository.markDayDone(id, currentDateKey)
             }
         }
     }
 
     /** 当前页面展示的日期（默认今天）。 */
-    val displayDateKey: String get() = dateKey
+    val displayDateKey: String get() = dateKeyFlow.value
 
     fun deleteTodo(id: Long) {
         viewModelScope.launch { todoRepository.delete(id) }
@@ -238,15 +270,13 @@ class GroupDetailViewModel(
             val state = _uiState.value
             val sections = when (mode) {
                 ExportMode.TODAY -> {
-                    val items = state.todos.map { todo ->
-                        ExportItem(text = todo.content, done = todo.isDone, note = todo.note)
-                    }
+                    val items = state.todos.map { todo -> exportItemOf(todo) }
                     if (items.isEmpty()) {
                         emptyList()
                     } else {
                         listOf(
                             ExportSection(
-                                dateText = Dates.chineseDate(Dates.parse(dateKey)),
+                                dateText = Dates.chineseDate(Dates.parse(currentDateKey)),
                                 items = items,
                             ),
                         )
@@ -285,18 +315,32 @@ class GroupDetailViewModel(
         }
     }
 
-    /** 全部导出分节：repository 已按 date DESC、createdAt ASC 返回，groupBy 保持该顺序。 */
+    /**
+     * 全部导出分节：repository 已按 date DESC、createdAt ASC 返回，groupBy 保持该顺序。
+     * 周期任务的日期归属取 durationStart（区间语义），区间标签由 exportItemOf 放到标题后缀。
+     */
     private suspend fun buildAllSections(): List<ExportSection> =
         todoRepository.loadAllForGroup(groupId)
-            .groupBy { todo -> todo.date }
-            .map { (dateKey, todos) ->
+            .groupBy { todo ->
+                ExportPeriod.aggregationDateKey(todo.date, todo.durationStart, todo.durationEnd)
+            }
+            .map { (groupKey, todos) ->
                 ExportSection(
-                    dateText = Dates.chineseDate(Dates.parse(dateKey)),
-                    items = todos.map { todo ->
-                        ExportItem(text = todo.content, done = todo.isDone, note = todo.note)
-                    },
+                    dateText = Dates.chineseDate(Dates.parse(groupKey)),
+                    items = todos.map { todo -> exportItemOf(todo) },
                 )
             }
+
+    /**
+     * 构造导出条目（契约周期语义）：周期任务标题后缀区间「（11.26–01.14）」，导出恒按未完成；
+     * 备注只放用户备注，不再拼区间；非周期任务保持原样。
+     */
+    private fun exportItemOf(todo: TodoEntity): ExportItem = ExportItem(
+        text = todo.content,
+        done = ExportPeriod.exportDone(todo.durationStart, todo.durationEnd, todo.isDone),
+        note = todo.note,
+        subtitle = ExportPeriod.titleSuffix(todo.durationStart, todo.durationEnd),
+    )
 
     fun onPermissionDenied() {
         _exportEvent.value = ExportEvent.PermissionDenied

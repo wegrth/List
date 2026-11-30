@@ -11,6 +11,8 @@ data class AppSettings(
     val carryOverPolicy: CarryOverPolicy = CarryOverPolicy.CARRY_OVER,
     val darkMode: DarkModeOption = DarkModeOption.FOLLOW_SYSTEM,
     val lastRolloverDate: String? = null,
+    /** 跨天策略生效日期（YYYY-MM-DD），null = 无下限 */
+    val carryOverEffectiveDate: String? = null,
 )
 
 /** 清单列表页展示用汇总：doneCount/totalCount 为今日统计，无待办时均为 0 */

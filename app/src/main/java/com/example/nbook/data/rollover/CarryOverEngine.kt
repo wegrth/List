@@ -32,7 +32,12 @@ class CarryOverEngine(
                 RolloverResult(RolloverOutcome.SKIPPED, 0, todayKey)
             } else {
                 val settingDao = database.settingDao()
-                val plan = CarryOverPlanner.plan(current.carryOverPolicy, todoDao.overdueOpen(todayKey), todayKey)
+                val plan = CarryOverPlanner.plan(
+                    policy = current.carryOverPolicy,
+                    overdueOpen = todoDao.overdueOpen(todayKey),
+                    todayKey = todayKey,
+                    effectiveDate = current.carryOverEffectiveDate,
+                )
                 if (plan.moveIds.isNotEmpty()) {
                     todoDao.moveToDate(plan.moveIds, todayKey)
                 }
@@ -55,6 +60,7 @@ class CarryOverEngine(
                         carryOverPolicy = current.carryOverPolicy.name,
                         darkMode = current.darkMode.name,
                         lastRolloverDate = todayKey,
+                        carryOverEffectiveDate = current.carryOverEffectiveDate,
                     )
                 )
                 RolloverResult(outcome, affected, todayKey)
