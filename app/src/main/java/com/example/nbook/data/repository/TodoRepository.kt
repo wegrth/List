@@ -8,10 +8,12 @@ import com.example.nbook.data.dao.TodoDao
 import com.example.nbook.data.dao.TodoDayCompletionDao
 import com.example.nbook.data.entity.TodoDayCompletionEntity
 import com.example.nbook.data.entity.TodoEntity
+import com.example.nbook.data.model.TodoOrdering
 import com.example.nbook.data.util.Dates
 import java.time.LocalDate
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 
 /** 待办仓储：按清单 + 日期读写，含周期任务（跨天）与每日完成记录 */
 class TodoRepository(
@@ -19,13 +21,16 @@ class TodoRepository(
     private val todoDao: TodoDao,
     private val completionDao: TodoDayCompletionDao,
 ) {
-    /** 某清单某日待办：普通(date=当日) ∪ 周期(当日落在 durationStart..durationEnd)，按 createdAt 排序 */
+    /**
+     * 某清单某日待办：普通(date=当日) ∪ 周期(当日落在 durationStart..durationEnd)。
+     * 展示排序：未完成在前，按优先级高→低，已完成沉底（SQL 不动，仅内存排序）。
+     */
     fun observeByDate(groupId: Long, dateKey: String): Flow<List<TodoEntity>> =
-        todoDao.observeByDate(groupId, dateKey)
+        todoDao.observeByDate(groupId, dateKey).map { list -> list.sortedWith(TodoOrdering.listComparator) }
 
-    /** 某日全部清单的待办（日历页/清单页），规则同上 */
+    /** 某日全部清单的待办（清单页「全部」），规则与排序同上 */
     fun observeByDateAllGroups(dateKey: String): Flow<List<TodoEntity>> =
-        todoDao.observeByDateAllGroups(dateKey)
+        todoDao.observeByDateAllGroups(dateKey).map { list -> list.sortedWith(TodoOrdering.listComparator) }
 
     /** 日期区间内全部待办（普通任务 date 在区间内 ∪ 周期任务与区间相交），按 date 升序 */
     fun observeTodosInRange(start: String, end: String): Flow<List<TodoEntity>> =

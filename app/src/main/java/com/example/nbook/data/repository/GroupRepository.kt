@@ -2,6 +2,7 @@ package com.example.nbook.data.repository
 
 import com.example.nbook.data.dao.GroupDao
 import com.example.nbook.data.entity.GroupEntity
+import com.example.nbook.data.model.GroupColors
 import com.example.nbook.data.model.GroupSummary
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -22,6 +23,7 @@ class GroupRepository(
                     name = group.name,
                     doneCount = stat?.done ?: 0,
                     totalCount = stat?.total ?: 0,
+                    color = group.color,
                 )
             }
         }
@@ -31,6 +33,15 @@ class GroupRepository(
     suspend fun create(name: String): Long = groupDao.insert(GroupEntity(name = name))
 
     suspend fun rename(id: Long, name: String) = groupDao.rename(id, name)
+
+    /**
+     * 更新分组标签颜色：空串 = 清除，其余必须是 #RRGGBB 形式；
+     * 非法值直接拒绝（不写库，UI 只传调色板值）。
+     */
+    suspend fun updateColor(groupId: Long, color: String) {
+        require(GroupColors.isValidColor(color)) { "非法颜色值: " + color }
+        groupDao.updateColor(groupId, color)
+    }
 
     suspend fun delete(id: Long) = groupDao.delete(id)
 

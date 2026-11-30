@@ -32,7 +32,7 @@ import com.example.nbook.data.entity.TodoEntity
         MustDoEntity::class,
         TodoDayCompletionEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class NBookDatabase : RoomDatabase() {
@@ -114,6 +114,13 @@ abstract class NBookDatabase : RoomDatabase() {
          * b. 普通任务不应有每日完成记录；
          * c. 周期任务的完成记录必须落在 durationStart..durationEnd 内。
          */
+        /** v7 → v8：分组标签颜色（契约 §21.2），NOT NULL DEFAULT ''（空串 = 未设置） */
+        val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `groups` ADD COLUMN `color` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         val MIGRATION_6_7: Migration = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `settings` ADD COLUMN `carryOverEffectiveDate` TEXT")
@@ -129,7 +136,7 @@ abstract class NBookDatabase : RoomDatabase() {
                     context.applicationContext,
                     NBookDatabase::class.java,
                     DB_NAME,
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                     .build()
                     .also { instance = it }
             }

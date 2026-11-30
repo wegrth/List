@@ -7,6 +7,7 @@ import com.example.nbook.NBookApplication
 import com.example.nbook.data.entity.MustDoEntity
 import com.example.nbook.data.entity.TodoDayCompletionEntity
 import com.example.nbook.data.entity.TodoEntity
+import com.example.nbook.data.model.TodoOrdering
 import com.example.nbook.data.util.Dates
 import com.example.nbook.reminder.ReminderScheduler
 import kotlinx.coroutines.Dispatchers
@@ -325,35 +326,48 @@ class MustDoViewModel(application: Application) : AndroidViewModel(application) 
         val cells = (0 until GRID_DAYS).map { index ->
             val date = data.gridStart.plusDays(index.toLong())
             val key = Dates.key(date)
-            val entries = ArrayList<DayEntry>()
-            data.todos.forEach { todo ->
+            // 契约 §21.1：格子内 chip 顺序 = 有效完成态升序 → priority 降序 → createdAt 升序 → id 兜底；
+            // 有效完成态：周期任务看当天 completions，普通任务看 isDone（与列表页同口径 TodoOrdering）。
+            val dayTodos = data.todos.filter { todo ->
                 val periodic = todo.durationStart.isNotEmpty() && todo.durationEnd.isNotEmpty()
                 if (periodic) {
-                    if (key >= todo.durationStart && key <= todo.durationEnd) {
-                        entries += DayEntry(
-                            id = todo.id,
-                            title = todo.content,
-                            kind = DayEntryKind.PERIODIC,
-                            done = completionKeys.contains(todo.id to key),
-                        )
-                    }
-                } else if (todo.date == key) {
-                    entries += DayEntry(
-                        id = todo.id,
-                        title = todo.content,
-                        kind = DayEntryKind.NORMAL,
-                        done = todo.isDone,
-                    )
+                    key >= todo.durationStart && key <= todo.durationEnd
+                } else {
+                    todo.date == key
                 }
             }
-            mustDosByWeekday[date.dayOfWeek.value].orEmpty().forEach { item ->
-                entries += DayEntry(
+            val completedIdsOfDay = HashSet<Long>()
+            dayTodos.forEach { todo ->
+                val periodic = todo.durationStart.isNotEmpty() && todo.durationEnd.isNotEmpty()
+                val done = if (periodic) completionKeys.contains(todo.id to key) else todo.isDone
+                if (done) completedIdsOfDay += todo.id
+            }
+            val orderedTodos = TodoOrdering.sortedForDisplay(dayTodos, completedIdsOfDay)
+            // 必做项没有完成态（按未完成处理），priority 0，保持必做项自身列表顺序，
+            // 统一放在「未完成段末尾、已完成段之前」，不会沉到已完成下面。
+            val mustDoEntries = mustDosByWeekday[date.dayOfWeek.value].orEmpty().map { item ->
+                DayEntry(
                     id = item.id,
                     title = item.content,
                     kind = DayEntryKind.MUST_DO,
                     done = false,
                 )
             }
+            val notDoneCount = orderedTodos.count { todo ->
+                !TodoOrdering.isCompletedForDisplay(todo, completedIdsOfDay)
+            }
+            val entries = ArrayList<DayEntry>(orderedTodos.size + mustDoEntries.size)
+            orderedTodos.forEachIndexed { i, todo ->
+                if (i == notDoneCount) entries += mustDoEntries
+                val periodic = todo.durationStart.isNotEmpty() && todo.durationEnd.isNotEmpty()
+                entries += DayEntry(
+                    id = todo.id,
+                    title = todo.content,
+                    kind = if (periodic) DayEntryKind.PERIODIC else DayEntryKind.NORMAL,
+                    done = TodoOrdering.isCompletedForDisplay(todo, completedIdsOfDay),
+                )
+            }
+            if (notDoneCount == orderedTodos.size) entries += mustDoEntries
             MonthCell(
                 dateKey = key,
                 day = date.dayOfMonth,

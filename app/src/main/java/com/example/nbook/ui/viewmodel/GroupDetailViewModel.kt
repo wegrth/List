@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.nbook.NBookApplication
 import com.example.nbook.R
 import com.example.nbook.data.entity.TodoEntity
+import com.example.nbook.data.model.GroupColors
 import com.example.nbook.data.util.Dates
 import com.example.nbook.export.ExportItem
 import com.example.nbook.export.ExportContent
@@ -106,6 +107,21 @@ class GroupDetailViewModel(
 
     private val _preview = MutableStateFlow<ExportResult.Success?>(null)
     val preview: StateFlow<ExportResult.Success?> = _preview.asStateFlow()
+
+    /**
+     * 分组标签色（契约 §21.2）：取该分组 color，未设置时按其在分组列表中的顺序取调色板。
+     * 仅用于详情页顶部色标展示，不影响查询。
+     */
+    val groupTagColor: StateFlow<String> = groupRepository.observeSummaries(Dates.key())
+        .map { groups ->
+            val index = groups.indexOfFirst { it.groupId == groupId }
+            GroupColors.resolve(groups.getOrNull(index)?.color.orEmpty(), index.coerceAtLeast(0))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = GroupColors.resolve("", 0),
+        )
 
     init {
         refresh()

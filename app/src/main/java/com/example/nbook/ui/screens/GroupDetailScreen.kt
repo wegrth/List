@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -74,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.nbook.R
+import com.example.nbook.data.model.TodoOrdering
 import com.example.nbook.data.entity.TodoEntity
 import com.example.nbook.export.ExportMode
 import com.example.nbook.ui.components.EmptyState
@@ -129,7 +131,14 @@ fun GroupDetailScreen(
     val preview by viewModel.preview.collectAsStateWithLifecycle()
     // 该日完成记录（周期任务完成态以此为准，契约 §16.4B）
     val dayCompletions by viewModel.dayCompletions.collectAsStateWithLifecycle(initialValue = emptySet())
+    // 展示排序（data 层 TodoOrdering）：周期任务完成态取 dayCompletions，已完成沉底；remember 缓存避免重复排序
+    val sortedTodos = remember(uiState.todos, dayCompletions) {
+        TodoOrdering.sortedForDisplay(uiState.todos, dayCompletions)
+    }
     val nowMillis = remember(uiState.todos, dayCompletions) { System.currentTimeMillis() }
+    // 分组标签色（契约 §21.2）：顶部标题前的色标
+    val groupTagHex by viewModel.groupTagColor.collectAsStateWithLifecycle()
+    val groupTagColor = remember(groupTagHex) { parseGroupColor(groupTagHex) }
 
     var draft by rememberSaveable { mutableStateOf("") }
     var showDeleteGroupConfirm by rememberSaveable { mutableStateOf(false) }
@@ -225,6 +234,14 @@ fun GroupDetailScreen(
                                 .clickable(onClick = viewModel::startRename),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            // 分组标签色标（契约 §21.2）
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(groupTagColor),
+                            )
+                            Spacer(modifier = Modifier.width(NBookSpacing.xs))
                             Text(
                                 text = uiState.groupName,
                                 style = MaterialTheme.typography.titleLarge,
@@ -348,7 +365,7 @@ fun GroupDetailScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(NBookSpacing.sm),
                 ) {
-                    items(items = uiState.todos, key = { todo -> todo.id }) { todo ->
+                    items(items = sortedTodos, key = { todo -> todo.id }) { todo ->
                         val isCycle = todo.isCycleTask()
                         val onDate = todo.id in dayCompletions
                         SwipeRevealTodoRow(
@@ -852,6 +869,11 @@ private fun DetailCycleProgress(
         maxLines = 1,
     )
 }
+
+/** 分组色 hex → Compose Color；解析失败回退主题主色等价灰蓝。 */
+private fun parseGroupColor(hex: String): androidx.compose.ui.graphics.Color = runCatching {
+    androidx.compose.ui.graphics.Color(android.graphics.Color.parseColor(hex))
+}.getOrDefault(androidx.compose.ui.graphics.Color(0xFF5B8FF5))
 
 /** 周期任务判定：起止日期跨度 ≥ 1 天（契约 §16.4B）。 */
 private fun TodoEntity.isCycleTask(): Boolean = runCatching {

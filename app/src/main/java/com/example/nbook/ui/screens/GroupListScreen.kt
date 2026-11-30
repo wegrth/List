@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -72,9 +73,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.nbook.data.model.TodoOrdering
 import com.example.nbook.NBookApplication
 import com.example.nbook.R
 import com.example.nbook.data.entity.TodoEntity
+import com.example.nbook.data.model.GroupColors
 import com.example.nbook.data.model.GroupSummary
 import com.example.nbook.data.util.Dates
 import com.example.nbook.export.ExportContent
@@ -95,7 +98,6 @@ import com.example.nbook.ui.theme.LocalNBookDarkTheme
 import com.example.nbook.ui.theme.NBookDanger
 import com.example.nbook.ui.theme.LocalNBookTextTiers
 import com.example.nbook.ui.theme.NBookBorder
-import com.example.nbook.ui.theme.NBookCategoryColors
 import com.example.nbook.ui.theme.NBookElevation
 import com.example.nbook.ui.theme.NBookMotion
 import com.example.nbook.ui.theme.NBookRadius
@@ -296,6 +298,11 @@ fun GroupListScreen(
     } else {
         tasks.filter { todo -> todo.groupId == selectedGroupId }
     }
+    // 展示排序（契约：data 层 TodoOrdering）：有效完成态沉底（周期任务取 completedIds）→ priority 降序 → createdAt 升序
+    // remember 缓存，避免每次重组重复排序；items 的 key 仍是 todo.id
+    val sortedTasks = remember(visibleTasks, doneOnDateIds) {
+        TodoOrdering.sortedForDisplay(visibleTasks, doneOnDateIds)
+    }
     val defaultAddGroupId = when {
         selectedGroupId != 0L -> selectedGroupId
         groupIds.isNotEmpty() -> groupIds.first()
@@ -404,14 +411,17 @@ fun GroupListScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(NBookSpacing.sm),
                     ) {
-                        items(items = visibleTasks, key = { todo -> todo.id }) { todo ->
+                        items(items = sortedTasks, key = { todo -> todo.id }) { todo ->
+                            // 所属分组的解析色（契约 §21.2）：未设置按创建顺序取调色板
+                            val groupSummary = dateGroups.firstOrNull { it.groupId == todo.groupId }
                             val groupIndex = groupIds.indexOf(todo.groupId).coerceAtLeast(0)
                             val onDate = todo.id in doneOnDateIds
                             TaskRow(
                                 todo = todo,
-                                groupName = dateGroups.firstOrNull { it.groupId == todo.groupId }?.name
-                                    ?: "",
-                                groupIndex = groupIndex,
+                                groupName = groupSummary?.name ?: "",
+                                groupColor = groupSummary?.let { summary ->
+                                    parseGroupColorHex(GroupColors.resolve(summary.color, groupIndex))
+                                },
                                 cardColor = if (darkTheme) NBookTaskCardDark else MaterialTheme.colorScheme.surface,
                                 checked = if (todo.isCycleTask()) onDate else todo.isDone,
                                 timeout = isMinutesTaskTimeout(todo, selectedDateKey, nowMillis),
@@ -773,6 +783,11 @@ private fun ListTopBar(
     }
 }
 
+/** 分组色 hex → Compose Color；解析失败/空串返回 null（调用处回退主题主色）。 */
+private fun parseGroupColorHex(hex: String): androidx.compose.ui.graphics.Color? = runCatching {
+    androidx.compose.ui.graphics.Color(android.graphics.Color.parseColor(hex))
+}.getOrNull()
+
 /** 分组 chips：全部 / 各分组 / + 新建；长按进入多选导出。 */
 @Composable
 private fun GroupChipsRow(
@@ -803,18 +818,23 @@ private fun GroupChipsRow(
                 onLongClick = onLongPressAll,
             )
         }
-        items(items = groups, key = { group -> "group-${group.groupId}" }) { group ->
+        itemsIndexed(items = groups, key = { _, group -> "group-${group.groupId}" }) { index, group ->
+            // 分组解析色（契约 §21.2）：未设置按创建顺序取调色板
+            // hex → Color（失败为 null，chip 内部回退主题主色）
+            val accent = parseGroupColorHex(GroupColors.resolve(group.color, index))
             if (selectionMode) {
                 GroupChipButton(
                     text = group.name,
                     selected = group.groupId in selectedGroupIds,
                     onClick = { onToggleSelection(group.groupId) },
                     onLongClick = null,
+                    accent = accent,
                 )
             } else {
                 GroupChipButton(
                     text = group.name,
                     selected = selectedGroupId == group.groupId,
+                    accent = accent,
                     onClick = {
                         // 已选中时再次点击进入该清单详情（重命名 / 删除 / 导出入口）
                         if (selectedGroupId == group.groupId) {
@@ -854,19 +874,27 @@ private fun GroupChipButton(
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?,
+    /** 分组解析色；null = 「全部」chip，保持主题主色（契约 §21.2）。 */
+    accent: androidx.compose.ui.graphics.Color? = null,
 ) {
     val textTiers = LocalNBookTextTiers.current
     val background by animateColorAsState(
-        targetValue = if (selected) {
-            MaterialTheme.colorScheme.primary
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant
+        targetValue = when {
+            selected && accent != null -> accent
+            accent != null -> accent.copy(alpha = 0.18f)
+            selected -> MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.surfaceVariant
         },
         animationSpec = tween(NBookMotion.quick),
         label = "groupChipBackground",
     )
     val contentColor by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else textTiers.secondary,
+        targetValue = when {
+            selected && accent != null -> androidx.compose.ui.graphics.Color.White
+            accent != null -> accent
+            selected -> MaterialTheme.colorScheme.onPrimary
+            else -> textTiers.secondary
+        },
         animationSpec = tween(NBookMotion.quick),
         label = "groupChipContent",
     )
@@ -899,7 +927,8 @@ private fun GroupChipButton(
 private fun TaskRow(
     todo: TodoEntity,
     groupName: String,
-    groupIndex: Int,
+    /** 所属分组解析色；null → 回退主题主色。 */
+    groupColor: androidx.compose.ui.graphics.Color?,
     cardColor: androidx.compose.ui.graphics.Color,
     checked: Boolean,
     timeout: Boolean,
@@ -978,7 +1007,7 @@ private fun TaskRow(
             horizontalArrangement = Arrangement.spacedBy(NBookSpacing.xs),
         ) {
             if (groupName.isNotEmpty()) {
-                val color = NBookCategoryColors[groupIndex % NBookCategoryColors.size]
+                val color = groupColor ?: MaterialTheme.colorScheme.primary
                 if (todo.isCycleTask()) {
                     // 契约 §17B：环形进度包住学科标签，环下显示 n/N
                     CycleRingGroupChip(

@@ -23,6 +23,9 @@ interface GroupDao {
     @Query("UPDATE groups SET name = :name WHERE id = :id")
     suspend fun rename(id: Long, name: String)
 
+    @Query("UPDATE groups SET color = :color WHERE id = :id")
+    suspend fun updateColor(id: Long, color: String)
+
     @Query("DELETE FROM groups WHERE id = :id")
     suspend fun delete(id: Long)
 

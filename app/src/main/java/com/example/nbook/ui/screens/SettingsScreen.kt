@@ -37,6 +37,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,8 +50,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.nbook.NBookApplication
 import com.example.nbook.R
 import com.example.nbook.data.model.CarryOverPolicy
+import com.example.nbook.data.model.GroupColors
 import com.example.nbook.data.model.DarkModeOption
 import com.example.nbook.data.repository.ModuleKeys
+import com.example.nbook.data.util.Dates
 import com.example.nbook.reminder.ReminderPermissions
 import com.example.nbook.reminder.ReminderScheduler
 import com.example.nbook.ui.components.NBookAlertDialog
@@ -99,6 +102,13 @@ fun SettingsScreen(
     val modules by container.moduleRepository
         .observeAll()
         .collectAsStateWithLifecycle(initialValue = emptyMap())
+
+    // 分组管理（契约 §21.2）：分组列表 + 颜色编辑弹窗状态
+    val groups by remember { container.groupRepository.observeSummaries(Dates.key()) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    var colorEditGroupId by remember { mutableStateOf<Long?>(null) }
+    var colorEditName by remember { mutableStateOf("") }
+    var colorEditSelection by remember { mutableStateOf("") }
 
     var showDarkModeSheet by remember { mutableStateOf(false) }
     var showCarryOverSheet by remember { mutableStateOf(false) }
@@ -213,7 +223,26 @@ fun SettingsScreen(
                 ),
             )
 
-            // 4. 隐私（占位）
+            // 4. 分组管理（契约 §21.2）：每行右侧色块 → 调色板弹窗
+            if (groups.isNotEmpty()) {
+                SectionLabel(text = stringResource(R.string.group_manage))
+                SettingsCard {
+                    groups.forEachIndexed { index, group ->
+                        if (index > 0) CardDivider()
+                        GroupColorRow(
+                            name = group.name,
+                            color = parseGroupColorHex(GroupColors.resolve(group.color, index)),
+                            onClick = {
+                                colorEditGroupId = group.groupId
+                                colorEditName = group.name
+                                colorEditSelection = group.color
+                            },
+                        )
+                    }
+                }
+            }
+
+            // 5. 隐私（占位）
             SectionLabel(text = stringResource(R.string.privacy_section))
             SettingsCard {
                 val placeholders = listOf(
@@ -232,7 +261,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. 关于
+            // 6. 关于
             SectionLabel(text = stringResource(R.string.about_section))
             SettingsCard {
                 ValueRow(
@@ -242,6 +271,58 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+
+    // 分组颜色选择弹窗（契约 §21.2）：8 色调色板，选中打勾，保存立即写库
+    colorEditGroupId?.let { groupId ->
+        NBookAlertDialog(
+            title = stringResource(R.string.group_color),
+            message = colorEditName,
+            onDismissRequest = { colorEditGroupId = null },
+            confirmText = stringResource(R.string.save),
+            dismissText = stringResource(R.string.cancel),
+            onConfirm = {
+                val hex = colorEditSelection
+                colorEditGroupId = null
+                scope.launch {
+                    runCatching { container.groupRepository.updateColor(groupId, hex) }
+                }
+            },
+            body = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(NBookSpacing.md),
+                ) {
+                    GroupColors.PALETTE.chunked(4).forEach { row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(NBookSpacing.md),
+                        ) {
+                            row.forEach { hex ->
+                                val selected = colorEditSelection == hex
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(parseGroupColorHex(hex))
+                                        .clickable { colorEditSelection = hex },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = NBookIcons.Check,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(NBookSize.iconSmall),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        )
     }
 
     // 深色模式 / 模式选择选择（统一弹层风格，契约 §12.1）
@@ -459,6 +540,51 @@ private fun CardDivider() {
             .background(if (dark) NBookCardDividerDark else NBookCardDividerLight),
     )
 }
+
+/** 分组行：56dp，左清单名、右 24dp 圆角色块（分组解析色）+ chevron。 */
+@Composable
+private fun GroupColorRow(
+    name: String,
+    color: Color,
+    onClick: () -> Unit,
+) {
+    val textTiers = LocalNBookTextTiers.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(SettingsRowHeight)
+            .clickable(onClick = onClick)
+            .padding(horizontal = NBookSpacing.lg),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = name,
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
+            color = textTiers.body,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(color),
+        )
+        Spacer(modifier = Modifier.width(NBookSpacing.sm))
+        Icon(
+            imageVector = NBookIcons.ChevronRight,
+            contentDescription = null,
+            tint = textTiers.hint,
+            modifier = Modifier.size(NBookSize.iconSmall),
+        )
+    }
+}
+
+/** 分组色 hex → Compose Color；解析失败回退调色板首色 #5B8FF5。 */
+private fun parseGroupColorHex(hex: String): Color = runCatching {
+    Color(android.graphics.Color.parseColor(hex))
+}.getOrDefault(Color(0xFF5B8FF5))
 
 /** 分组标题：卡片外、12sp 次色、上方 24dp / 下方 8dp。 */
 @Composable
