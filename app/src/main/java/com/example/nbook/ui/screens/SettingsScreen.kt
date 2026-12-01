@@ -1,8 +1,14 @@
 package com.example.nbook.ui.screens
 
 import android.annotation.SuppressLint
+import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -155,8 +161,7 @@ fun SettingsScreen(
         PermissionStates(
             notification = ReminderPermissions.hasNotificationPermission(context),
             exactAlarm = ReminderPermissions.canScheduleExactAlarms(context),
-            deviceAdmin = ReminderPermissions.isDeviceAdminActive(context),
-            accessibility = ReminderPermissions.isAccessibilityEnabled(context),
+            fullScreen = canUseFullScreenIntent(context),
         )
     }
     val versionName = remember(context) { appVersionName(context) }
@@ -224,7 +229,7 @@ fun SettingsScreen(
             SettingsCard {
                 ValueRow(
                     title = stringResource(R.string.message_notification),
-                    value = stateLabel(permissions.notification),
+                    value = permissionStateLabel(permissions.notification),
                     onClick = {
                         context.startActivity(
                             ReminderPermissions.notificationSettingsIntent(context),
@@ -287,6 +292,20 @@ fun SettingsScreen(
                     )
                 }
             }
+            // 通知未授权时明确提示「提醒不可用」，不静默（契约 §24.4）
+            if (!permissions.notification) {
+                Text(
+                    text = stringResource(R.string.perm_notification_unavailable),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                    color = NBookDanger,
+                    modifier = Modifier.padding(
+                        start = NBookSpacing.lg,
+                        end = NBookSpacing.lg,
+                        top = NBookSpacing.sm,
+                    ),
+                )
+            }
+
             // 跨天策略作用范围说明（不追溯历史数据）
             Text(
                 text = stringResource(R.string.carry_over_scope_hint),
@@ -669,58 +688,86 @@ fun SettingsScreen(
             onDismissRequest = { showPermissionSheet = false },
             title = stringResource(R.string.permission_manage),
         ) {
+            // 1) 通知权限（API 33+ 运行期授权 / 系统通知开关，跳应用通知设置页）
             NBookSheetRow(
-                label = stringResource(R.string.perm_exact_alarm) + "  " +
-                    stateLabel(permissions.exactAlarm),
+                label = stringResource(R.string.perm_notification) + "  " +
+                    permissionStateLabel(permissions.notification),
                 selected = false,
                 onClick = {
                     showPermissionSheet = false
-                    val intent = ReminderPermissions.exactAlarmSettingsIntent(context)
-                    if (intent != null) {
-                        context.startActivity(intent)
-                    } else {
+                    runCatching {
                         context.startActivity(
                             ReminderPermissions.notificationSettingsIntent(context),
                         )
                     }
                 },
             )
+            // 2) 精确闹钟（API 31+ 默认不授予，契约 §24.1）
             NBookSheetRow(
-                label = stringResource(R.string.perm_device_admin) + "  " +
-                    stateLabel(permissions.deviceAdmin),
+                label = stringResource(R.string.perm_exact_alarm) + "  " +
+                    permissionStateLabel(permissions.exactAlarm),
                 selected = false,
                 onClick = {
                     showPermissionSheet = false
-                    runCatching {
-                        context.startActivity(
-                            ReminderPermissions.deviceAdminActivationIntent(context),
-                        )
+                    val intent = ReminderPermissions.exactAlarmSettingsIntent(context)
+                    if (intent != null) {
+                        runCatching { context.startActivity(intent) }
+                    } else {
+                        // API 30 及以下没有精确闹钟授权概念
+                        toast(R.string.perm_not_supported)
                     }
                 },
             )
-            NBookSheetRow(
-                label = stringResource(R.string.perm_accessibility) + "  " +
-                    stateLabel(permissions.accessibility),
-                selected = false,
-                onClick = {
-                    showPermissionSheet = false
-                    runCatching {
-                        context.startActivity(
-                            ReminderPermissions.accessibilitySettingsIntent(context),
-                        )
-                    }
-                },
-            )
+            // 3) 全屏通知（仅 API 34+ 需要用户允许，跳专属系统设置页）
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                NBookSheetRow(
+                    label = stringResource(R.string.perm_full_screen) + "  " +
+                        permissionStateLabel(permissions.fullScreen),
+                    selected = false,
+                    onClick = {
+                        showPermissionSheet = false
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            runCatching {
+                                context.startActivity(fullScreenIntentSettingsIntent(context))
+                            }
+                        }
+                    },
+                )
+            }
+            // 未授权时弹层内也给出明确的「提醒不可用」提示
+            if (!permissions.notification) {
+                Text(
+                    text = stringResource(R.string.perm_notification_unavailable),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                    color = NBookDanger,
+                    modifier = Modifier.padding(top = NBookSpacing.sm),
+                )
+            }
         }
     }
 }
 
+/** 权限管理三段状态（契约 §24.4）：通知权限 / 精确闹钟 / 全屏通知（API 34+ 才有限制）。 */
 private data class PermissionStates(
     val notification: Boolean,
     val exactAlarm: Boolean,
-    val deviceAdmin: Boolean,
-    val accessibility: Boolean,
+    val fullScreen: Boolean,
 )
+
+/** 全屏通知权限（API 34+）：NotificationManager.canUseFullScreenIntent()；更低版本系统不限制。 */
+private fun canUseFullScreenIntent(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
+    return runCatching {
+        context.getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() ?: false
+    }.getOrDefault(false)
+}
+
+/** 跳系统「全屏通知」授权页（API 34+，契约 §24.1）。 */
+@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+private fun fullScreenIntentSettingsIntent(context: Context): Intent =
+    Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT)
+        .setData(Uri.parse("package:" + context.packageName))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
 @SuppressLint("PackageManagerGetSignatures")
 private fun appVersionName(context: Context): String = runCatching {
@@ -1110,9 +1157,10 @@ private fun SwitchRow(
     }
 }
 
+/** 权限行状态：「已授权 / 未授权」（契约 §24.4 未授权不得静默）。 */
 @Composable
-private fun stateLabel(enabled: Boolean): String = stringResource(
-    if (enabled) R.string.state_on else R.string.state_off,
+private fun permissionStateLabel(granted: Boolean): String = stringResource(
+    if (granted) R.string.perm_granted else R.string.perm_denied,
 )
 
 /** 模式选择当前值：普通模式 / 深色模式 / 跟随系统（契约 §16.2 行尾显示当前值）。 */

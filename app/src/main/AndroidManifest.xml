@@ -8,14 +8,10 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
-    <!-- 提醒引擎（契约 §10.4）：精确闹钟 / 通知 / 清后台 / 开机重排 / 前台服务 / 全屏通知 -->
+    <!-- 提醒引擎（契约 §24）：精确闹钟 / 通知 / 开机与改时间重排 / 全屏提醒 -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <application
@@ -29,9 +25,11 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.NBook">
 
+        <!-- singleTop：点击提醒通知（带 CLEAR_TOP）复用已有实例并回调 onNewIntent，才能定位到条目 -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.NBook"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -40,60 +38,28 @@
             </intent-filter>
         </activity>
 
-        <!-- 闹钟触发 → 前台服务（不对外暴露） -->
+        <!-- 闹钟触发 → 通知 / 全屏提醒（不对外暴露） -->
         <receiver
             android:name=".reminder.ReminderReceiver"
             android:exported="false" />
 
-        <!-- 开机 / 应用更新后重排全部闹钟 -->
+        <!-- 通知动作「完成」「稍后 10 分钟」（不打开 App，显式组件 PendingIntent） -->
+        <receiver
+            android:name=".reminder.ReminderActionReceiver"
+            android:exported="false" />
+
+        <!-- 开机 / 应用更新 / 改时区 / 改时间后重排全部闹钟 -->
         <receiver
             android:name=".reminder.BootReceiver"
             android:enabled="true"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
             </intent-filter>
         </receiver>
-
-        <!-- 设备管理员：仅 force-lock，供提醒到点锁屏（需用户在系统设置手动激活） -->
-        <receiver
-            android:name=".reminder.NBookDeviceAdminReceiver"
-            android:description="@string/app_name"
-            android:exported="true"
-            android:label="@string/app_name"
-            android:permission="android.permission.BIND_DEVICE_ADMIN">
-            <meta-data
-                android:name="android.app.device_admin"
-                android:resource="@xml/device_admin" />
-            <intent-filter>
-                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
-            </intent-filter>
-        </receiver>
-
-        <!-- 提醒到点：先尽力清后台、再锁屏；specialUse 前台服务 -->
-        <service
-            android:name=".reminder.ReminderForegroundService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="reminder_lock_screen" />
-        </service>
-
-        <!-- 清后台用无障碍服务：用户手动开启，只在提醒到点时被调用 -->
-        <service
-            android:name=".reminder.AutoClearAccessibilityService"
-            android:exported="true"
-            android:label="@string/app_name"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/accessibility_service_config" />
-        </service>
     </application>
 
 </manifest>

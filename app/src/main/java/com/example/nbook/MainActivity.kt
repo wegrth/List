@@ -16,6 +16,7 @@ import androidx.lifecycle.lifecycleScope
 import com.example.nbook.data.rollover.RolloverOutcome
 import com.example.nbook.reminder.ReminderScheduler
 import com.example.nbook.ui.navigation.NBookApp
+import com.example.nbook.ui.navigation.ReminderNavTarget
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -30,6 +31,9 @@ class MainActivity : ComponentActivity() {
 
     /** 每次跨天处理完成后自增，驱动页面重新订阅今日数据。 */
     private val refreshTick = MutableStateFlow(0)
+
+    /** 通知点击 / 全屏提醒带来的定位目标（契约 §24.3 / §24.4）：冷启动与 onNewIntent 都会更新。 */
+    private val reminderTarget = MutableStateFlow<ReminderNavTarget?>(null)
 
     private val dateChangedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -47,16 +51,36 @@ class MainActivity : ComponentActivity() {
 
         // 调试直达 tab（仅 debug 构建生效；release 忽略该 extra）
         val startTab = debugStartTab(intent)
+
+        // 通知/全屏提醒冷启动：先解析定位目标，首帧即完成导航；消费后清空 extras，避免旋转重建重复导航
+        reminderTarget.value = ReminderNavTarget.parse(intent)
+        if (reminderTarget.value != null) intent.replaceExtras(Bundle())
         setContent {
             val tick by refreshTick.collectAsStateWithLifecycle()
-            NBookApp(refreshTick = tick, startTab = startTab)
+            val target by reminderTarget.collectAsStateWithLifecycle()
+            NBookApp(
+                refreshTick = tick,
+                startTab = startTab,
+                reminderTarget = target,
+                onReminderHandled = { reminderTarget.value = null },
+            )
         }
     }
 
-    /** 已在栈上时再次 am start --es startTab 也能生效：换 extra 后重建即可。 */
+    /**
+     * App 已在栈上时点通知 / 全屏提醒：解析新 Intent 并交给 NBookApp 定位（契约 §24.4，不可只在 onCreate 读）。
+     * 同一待办连点两次也能重新定位（ReminderNavTarget.stamp 保证 LaunchedEffect key 变化）。
+     * 另外保留调试直达 tab：换 startTab extra 后重建即可。
+     */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        ReminderNavTarget.parse(intent)?.let { target ->
+            reminderTarget.value = target
+            // 消费后清空 extras，避免之后重建再次触发导航
+            intent.replaceExtras(Bundle())
+            setIntent(intent)
+        }
         if (debugStartTab(intent) != null) recreate()
     }
 

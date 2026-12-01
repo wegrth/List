@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 提醒引擎文案（契约 §24.3/§24.5，reminder-engine 维护） -->
+<resources>
+    <!-- 通知渠道（HIGH，可在系统设置分别关闭） -->
+    <string name="reminder_channel_daily">每日提醒</string>
+    <string name="reminder_channel_mustdo">必做星</string>
+    <string name="reminder_channel_todo">待办提醒</string>
+    <string name="reminder_channel_desc">到点全屏提醒；可在系统设置中单独关闭此类提醒</string>
+
+    <!-- 通知动作 -->
+    <string name="reminder_action_done">完成</string>
+    <string name="reminder_action_snooze">稍后 10 分钟</string>
+
+    <!-- 通知标题 / 正文 -->
+    <string name="reminder_notif_default_title">提醒</string>
+    <string name="reminder_notif_mustdo_title">必做星</string>
+    <string name="reminder_notif_todo_title">待办提醒</string>
+    <string name="reminder_notif_daily_text">到点了，点开查看今天的清单</string>
+</resources>

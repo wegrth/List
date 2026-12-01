@@ -1,5 +1,10 @@
 package com.example.nbook.ui.navigation
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -21,9 +26,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavBackStackEntry
@@ -122,7 +130,13 @@ private val NBookTab.route: String
  * FastOutSlowInEasing）；详情页整屏右滑入、返回反向。
  */
 @Composable
-fun NBookApp(refreshTick: Int = 0, startTab: String? = null) {
+fun NBookApp(
+    refreshTick: Int = 0,
+    startTab: String? = null,
+    /** 通知点击 / 全屏提醒带来的定位目标（契约 §24.4）：由 MainActivity 解析后传入。 */
+    reminderTarget: ReminderNavTarget? = null,
+    onReminderHandled: () -> Unit = {},
+) {
     val context = LocalContext.current
     val container = remember(context) {
         (context.applicationContext as NBookApplication).container
@@ -160,6 +174,24 @@ fun NBookApp(refreshTick: Int = 0, startTab: String? = null) {
             "auto" -> Routes.AUTO
             "settings" -> Routes.SETTINGS
             else -> Routes.GROUPS
+        }
+    }
+
+    // 通知权限（契约 §24.4）：API 33+ 冷启动主动请求一次，未授权时不得静默失败
+    var notificationAsked by rememberSaveable { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* 授权结果由设置页 ON_RESUME 重新读取并显示，无需在此处理 */ }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@LaunchedEffect
+        if (notificationAsked) return@LaunchedEffect
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            notificationAsked = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
@@ -321,6 +353,26 @@ fun NBookApp(refreshTick: Int = 0, startTab: String? = null) {
                     onBack = { navController.popBackStack() },
                 )
             }
+        }
+
+        // 提醒点击 / 全屏提醒定位（契约 §24.4）：冷启动与 onNewIntent 都经 MainActivity 解析后落在这里。
+        // 等 NavHost 完成首帧 attach 再导航，避免冷启动时图尚未挂上。
+        LaunchedEffect(reminderTarget?.stamp) {
+            val target = reminderTarget ?: return@LaunchedEffect
+            withFrameNanos { }
+            when {
+                target.isMustDo -> navController.switchTab(NBookTab.MUST_DO)
+                target.isTodo -> {
+                    // 先回到「清单」今天，再进该待办详情（契约 §24.4：打开当天清单并进入待办详情）
+                    if (navController.currentDestination?.route != Routes.GROUPS) {
+                        navController.switchTab(NBookTab.GROUPS)
+                    }
+                    navController.navigate(Routes.taskDetail(target.itemId))
+                }
+                // 日提醒（kind=reminder）没有对应待办详情：定位到当天清单即可
+                else -> navController.switchTab(NBookTab.GROUPS)
+            }
+            onReminderHandled()
         }
 
         // 添加任务浮层：盖在当前页面上（背景仍是当前清单/日历），关闭只清状态（契约 §14.2）
