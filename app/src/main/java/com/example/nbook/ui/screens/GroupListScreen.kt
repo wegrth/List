@@ -4,6 +4,9 @@ import android.Manifest
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -25,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -40,12 +44,15 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -71,7 +78,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.nbook.data.model.TodoOrdering
 import com.example.nbook.NBookApplication
@@ -111,6 +121,7 @@ import com.example.nbook.ui.components.nbookPanelColor
 import com.example.nbook.ui.theme.NBookTaskCardDark
 import com.example.nbook.ui.viewmodel.CreateGroupDialogState
 import com.example.nbook.ui.viewmodel.GroupListViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.Instant
@@ -121,6 +132,12 @@ import java.time.temporal.ChronoUnit
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+
+/** 勾选后延迟沉底时长（行先划线置灰，再触发重排）。 */
+private const val PENDING_SINK_MS = 280L
+
+/** 超时徽标刷新周期；页面不可见时不 tick。 */
+private const val TIMEOUT_TICK_MS = 30_000L
 
 /** 日期栏文本格式：M月d日。 */
 private val DATE_DAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日")
@@ -172,8 +189,10 @@ fun GroupListScreen(
         container.todoRepository.observeCompletionsOnDate(selectedDateKey)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
     val doneOnDateIds = remember(dayCompletions) { dayCompletions.map { it.todoId }.toSet() }
-    // 超时判定基准时间：任务/日期变化时刷新一次即可，无需计时器
-    val nowMillis = remember(selectedDateKey, tasks, doneOnDateIds) { System.currentTimeMillis() }
+    // 超时判定基准时间：日期切换时初始化，页面 RESUMED 期间每 30s 推进（到点自动变红）
+    var nowMillis by remember(selectedDateKey) { mutableLongStateOf(System.currentTimeMillis()) }
+    // 勾选延迟沉底：已提交完成但仍在原位置停留的 todoId（280ms 后移除触发重排）
+    var pendingSinkIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     // 日期文案缓存：避免每次重组重新 parse（契约 §16.1-4）
     val dateLabel = remember(selectedDateKey, resources) {
         formatDateLabel(resources, selectedDateKey)
@@ -280,6 +299,18 @@ fun GroupListScreen(
         runCatching { container.carryOverEngine.applyIfNeeded() }
     }
 
+    // 超时徽标 ticker：页面 RESUMED 时每 30s 推进 nowMillis，离开页面/切后台自动暂停
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, selectedDateKey) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            nowMillis = System.currentTimeMillis()
+            while (true) {
+                delay(TIMEOUT_TICK_MS)
+                nowMillis = System.currentTimeMillis()
+            }
+        }
+    }
+
     // 选中分组被删除时回到「全部」
     LaunchedEffect(dateGroups) {
         if (selectedGroupId != 0L && dateGroups.none { it.groupId == selectedGroupId }) {
@@ -300,8 +331,8 @@ fun GroupListScreen(
     }
     // 展示排序（契约：data 层 TodoOrdering）：有效完成态沉底（周期任务取 completedIds）→ priority 降序 → createdAt 升序
     // remember 缓存，避免每次重组重复排序；items 的 key 仍是 todo.id
-    val sortedTasks = remember(visibleTasks, doneOnDateIds) {
-        TodoOrdering.sortedForDisplay(visibleTasks, doneOnDateIds)
+    val sortedTasks = remember(visibleTasks, doneOnDateIds, pendingSinkIds) {
+        TodoOrdering.sortedForDisplay(visibleTasks, doneOnDateIds, pendingSinkIds)
     }
     val defaultAddGroupId = when {
         selectedGroupId != 0L -> selectedGroupId
@@ -310,49 +341,62 @@ fun GroupListScreen(
     }
     val allGroupsSelected = groupIds.isNotEmpty() && selectedGroupIds.size == groupIds.size
 
+    // 选择态切换时内容底部 padding 平滑过渡（184↔16 类硬跳）
+    val listBottomPadding by animateDpAsState(
+        targetValue = if (selectionMode) NBookSpacing.lg else NBookSize.listFabClearance,
+        animationSpec = tween(durationMillis = NBookMotion.quick),
+        label = "listBottomPadding",
+    )
+    // 删除撤销 Snackbar（本页脚手架内承载，不改全局导航）
+    val snackbarHostState = remember { SnackbarHostState() }
+    // 滚动位置跨日期切换保留（不随 selectedDateKey 重置）
+    val listState = rememberLazyListState()
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            Column {
-            if (selectionMode) {
-                ListTopBar(
-                    title = stringResource(R.string.selection_title, selectedGroupIds.size),
-                    onClose = { exitSelection() },
-                    actions = {},
-                )
-            } else {
-                ListTopBar(
-                    title = stringResource(R.string.group_list_title),
-                    actions = {
-                        TopBarIconButton(onClick = onOpenCalendar) {
-                            Icon(
-                                imageVector = NBookIcons.CalendarDays,
-                                contentDescription = stringResource(R.string.open_calendar),
-                                tint = textTiers.title,
-                                modifier = Modifier.size(NBookSize.icon),
-                            )
-                        }
-                    },
-                )
-            }
-            // 日期栏（契约 §15.1）：仅非选择态显示
-            if (!selectionMode) {
-                ListDateBar(
-                    dateKey = selectedDateKey,
-                    dateLabel = dateLabel,
-                    onPrevious = {
-                        selectedDateKey = runCatching {
-                            Dates.key(Dates.parse(selectedDateKey).minusDays(1))
-                        }.getOrDefault(selectedDateKey)
-                    },
-                    onNext = {
-                        selectedDateKey = runCatching {
-                            Dates.key(Dates.parse(selectedDateKey).plusDays(1))
-                        }.getOrDefault(selectedDateKey)
-                    },
-                    onPick = { showDatePicker = true },
-                )
-            }
+            // 选择态切换：标题/日期栏做短 Crossfade，避免内容顶部 padding 硬跳
+            Crossfade(targetState = selectionMode, label = "listTopBar") { selecting ->
+                Column(modifier = Modifier.animateContentSize()) {
+                    if (selecting) {
+                        ListTopBar(
+                            title = stringResource(R.string.selection_title, selectedGroupIds.size),
+                            onClose = { exitSelection() },
+                            actions = {},
+                        )
+                    } else {
+                        ListTopBar(
+                            title = stringResource(R.string.group_list_title),
+                            actions = {
+                                TopBarIconButton(onClick = onOpenCalendar) {
+                                    Icon(
+                                        imageVector = NBookIcons.CalendarDays,
+                                        contentDescription = stringResource(R.string.open_calendar),
+                                        tint = textTiers.title,
+                                        modifier = Modifier.size(NBookSize.icon),
+                                    )
+                                }
+                            },
+                        )
+                        // 日期栏（契约 §15.1）：仅非选择态显示
+                        ListDateBar(
+                            dateKey = selectedDateKey,
+                            dateLabel = dateLabel,
+                            onPrevious = {
+                                selectedDateKey = runCatching {
+                                    Dates.key(Dates.parse(selectedDateKey).minusDays(1))
+                                }.getOrDefault(selectedDateKey)
+                            },
+                            onNext = {
+                                selectedDateKey = runCatching {
+                                    Dates.key(Dates.parse(selectedDateKey).plusDays(1))
+                                }.getOrDefault(selectedDateKey)
+                            },
+                            onPick = { showDatePicker = true },
+                        )
+                    }
+                }
             }
         },
     ) { innerPadding ->
@@ -397,17 +441,14 @@ fun GroupListScreen(
                     )
                 } else {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
                             start = NBookSpacing.lg,
                             end = NBookSpacing.lg,
                             top = NBookSpacing.sm,
-                            bottom = if (selectionMode) {
-                                NBookSpacing.lg
-                            } else {
-                                // 滚到底时最后一张卡要完全露出 FAB（120dp 下边距 + 56dp 高 + 间隙）
-                                NBookSize.listFabClearance
-                            },
+                            // 滚到底时最后一张卡要完全露出 FAB；选择态平滑收窄
+                            bottom = listBottomPadding,
                         ),
                         verticalArrangement = Arrangement.spacedBy(NBookSpacing.sm),
                     ) {
@@ -426,6 +467,8 @@ fun GroupListScreen(
                                 checked = if (todo.isCycleTask()) onDate else todo.isDone,
                                 timeout = isMinutesTaskTimeout(todo, selectedDateKey, nowMillis),
                                 onToggle = {
+                                    // 先原地保留 280ms（立即划线/置灰），再移除 pending 标记触发沉底
+                                    pendingSinkIds = pendingSinkIds + todo.id
                                     scope.launch {
                                         if (todo.isCycleTask()) {
                                             // 周期任务：当天可打勾/取消（契约 §16.4B）
@@ -443,6 +486,8 @@ fun GroupListScreen(
                                         } else {
                                             container.todoRepository.setDone(todo.id, !todo.isDone)
                                         }
+                                        delay(PENDING_SINK_MS)
+                                        pendingSinkIds = pendingSinkIds - todo.id
                                     }
                                 },
                                 onClick = { onOpenTask(todo.id) },

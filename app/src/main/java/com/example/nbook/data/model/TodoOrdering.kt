@@ -24,20 +24,31 @@ object TodoOrdering {
      * todo_day_completions 里（由 completedIds 传入），其 isDone 恒为 false；
      * 普通任务直接看 isDone。
      */
-    fun isCompletedForDisplay(todo: TodoEntity, completedIds: Set<Long>): Boolean =
-        if (todo.durationStart.isNotEmpty() && todo.durationEnd.isNotEmpty()) {
+    fun isCompletedForDisplay(
+        todo: TodoEntity,
+        completedIds: Set<Long>,
+        pendingSinkIds: Set<Long> = emptySet(),
+    ): Boolean {
+        val rawDone = if (todo.durationStart.isNotEmpty() && todo.durationEnd.isNotEmpty()) {
             completedIds.contains(todo.id)
         } else {
             todo.isDone
         }
+        // 延迟沉底：刚打勾、还在播放动画的条目先按未完成排序，200~300ms 后再位移
+        return rawDone && todo.id !in pendingSinkIds
+    }
 
     /**
      * 列表展示排序：done 沉底（周期任务看 completions，普通任务看 isDone），
      * 未完成按 priority 降序，同优先级 createdAt 升序，id 兜底。
      */
-    fun sortedForDisplay(todos: List<TodoEntity>, completedIds: Set<Long>): List<TodoEntity> =
+    fun sortedForDisplay(
+        todos: List<TodoEntity>,
+        completedIds: Set<Long>,
+        pendingSinkIds: Set<Long> = emptySet(),
+    ): List<TodoEntity> =
         todos.sortedWith(
-            compareBy<TodoEntity> { isCompletedForDisplay(it, completedIds) }
+            compareBy<TodoEntity> { isCompletedForDisplay(it, completedIds, pendingSinkIds) }
                 .thenByDescending { it.priority }
                 .thenBy { it.createdAt }
                 .thenBy { it.id },

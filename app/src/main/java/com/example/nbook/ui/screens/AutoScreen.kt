@@ -4,11 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,19 +35,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,10 +65,10 @@ import com.example.nbook.ui.theme.LocalNBookTextTiers
 import com.example.nbook.ui.theme.NBookDanger
 import com.example.nbook.ui.theme.NBookRadius
 import com.example.nbook.ui.theme.NBookSize
+import kotlinx.coroutines.flow.first
 import com.example.nbook.ui.theme.NBookSpacing
 import com.example.nbook.ui.viewmodel.AutoPhase
 import com.example.nbook.ui.viewmodel.AutoViewModel
-import kotlinx.coroutines.delay
 
 /**
  * 「自动」页（契约 §22）：录音 → 实时字幕 → AI 草稿 → 手动导入清单。
@@ -250,12 +247,15 @@ fun AutoScreen(
     }
 }
 
-/** 字幕打字机节奏：每 20ms 追加 3 个字符（16~24ms / 2~4 字区间内）。 */
-private const val TYPE_CHARS_PER_TICK = 3
-private const val TYPE_TICK_MILLIS = 20L
-/** 光标闪烁周期（半程）。 */
-private const val CURSOR_BLINK_MILLIS = 520
-private const val CURSOR_CHAR = "\u258C"
+/**
+ * 字幕打字机节奏（按片段长度自适应，无光标）：
+ * 新片段 n 字时总时长 = clamp(n * K, MIN, MAX)，长片段自动加速追平，绝不越录越滞后。
+ */
+private const val TYPE_MILLIS_PER_CHAR = 8
+private const val TYPE_MIN_MILLIS = 120
+private const val TYPE_MAX_MILLIS = 1500
+/** 距底部小于该值视为「用户停在底部」，才自动跟随滚动。 */
+private val TRANSCRIPT_BOTTOM_SLACK = 48.dp
 
 /** 引导态：未开启自动页 / 未配置 Key。 */
 @Composable
@@ -302,7 +302,9 @@ private fun AutoGuide(
     }
 }
 
-/** 实时字幕面板：打字机式流式输出 + 闪烁光标 + 自动滚到底。 */
+/**
+ * 实时字幕面板：打字机式流式输出（片段时长自适应、无光标）+ 仅在用户停在底部时自动跟随。
+ */
 @Composable
 private fun TranscriptPanel(
     transcript: String,
@@ -312,44 +314,65 @@ private fun TranscriptPanel(
 ) {
     val textTiers = LocalNBookTextTiers.current
     val scrollState = rememberScrollState()
-    // 打字机式逐字显示：每 ~20ms 追加 3 字，追平后停住；transcript 清空时随之清空
+    val density = LocalDensity.current
+    val bottomSlackPx = with(density) { TRANSCRIPT_BOTTOM_SLACK.toPx() }
+    // 已展示文本：打字机只维护这一个 state，每帧最多写一次，Text 直接读纯 String
     var shown by remember { mutableStateOf("") }
-    LaunchedEffect(transcript) {
-        if (transcript.isEmpty()) {
-            shown = ""
-            return@LaunchedEffect
-        }
-        // 整体被替换（新一次录音 / 文本回退）时从共同前缀重新流式播放
-        if (!transcript.startsWith(shown)) {
-            shown = ""
-        }
-        while (shown.length < transcript.length) {
-            val next = (shown.length + TYPE_CHARS_PER_TICK).coerceAtMost(transcript.length)
-            shown = transcript.substring(0, next)
-            delay(TYPE_TICK_MILLIS)
+    val latestTranscript by rememberUpdatedState(transcript)
+    // 用户是否停在底部：只有停底部才自动跟随，上滑查看历史不被拽回
+    var followBottom by remember { mutableStateOf(true) }
+    LaunchedEffect(scrollState) {
+        snapshotFlow {
+            Triple(scrollState.value, scrollState.maxValue, scrollState.isScrollInProgress)
+        }.collect { (value, max, scrolling) ->
+            // 程序自动滚动期间不判定，避免把「正在跟随」误判成用户上滑
+            if (!scrolling) followBottom = max - value <= bottomSlackPx
         }
     }
-    // 闪烁光标（录音中表示「还在说」）
-    val cursorTransition = rememberInfiniteTransition(label = "transcriptCursor")
-    val cursorAlpha by cursorTransition.animateFloat(
-        initialValue = 0.15f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = CURSOR_BLINK_MILLIS),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "transcriptCursorAlpha",
-    )
-    // 字幕跟随 shown 增长自动滚到底
+    // 单一常驻动画协程：新片段只用来延长目标，不重启、不复位时间基准，长片段每帧推更多字
+    LaunchedEffect(Unit) {
+        while (true) {
+            val target = latestTranscript
+            if (!target.startsWith(shown)) {
+                // STT 增量修订：回退到最长公共前缀再继续，已识别文本不丢、也不整段重播
+                val common = shown.commonPrefixWith(target)
+                shown = target.substring(0, common.length)
+                continue
+            }
+            val remaining = target.length - shown.length
+            if (remaining <= 0) {
+                // 追平后挂起，等 transcript 下一次变化
+                snapshotFlow { latestTranscript }.first { it != target }
+                continue
+            }
+            // 本片段总时长 = clamp(n * K, MIN, MAX)；长片段每字间隔 < K，自动加速追平
+            val durationMs = (remaining * TYPE_MILLIS_PER_CHAR)
+                .coerceIn(TYPE_MIN_MILLIS, TYPE_MAX_MILLIS)
+            val perCharNanos = (durationMs * 1_000_000L / remaining).coerceAtLeast(1L)
+            val startNanos = withFrameNanos { it }
+            var count = shown.length
+            while (count < target.length) {
+                val frameNanos = withFrameNanos { it }
+                val advanced = ((frameNanos - startNanos) / perCharNanos)
+                    .toInt()
+                    .coerceAtLeast(1)
+                val next = (count + advanced).coerceAtMost(target.length)
+                if (next > count) {
+                    count = next
+                    shown = target.substring(0, next)
+                }
+            }
+        }
+    }
+    // 只有用户停在底部才跟随；Int.MAX_VALUE 会在滚动动画中自动夹到最新 maxValue
     LaunchedEffect(shown.length) {
-        scrollState.animateScrollTo(scrollState.maxValue)
+        if (followBottom) scrollState.animateScrollTo(Int.MAX_VALUE)
     }
     val recordingAlpha by animateFloatAsState(
         targetValue = if (recording) 1f else 0.9f,
         animationSpec = tween(durationMillis = 220),
         label = "transcriptRecordingAlpha",
     )
-    val primaryColor = MaterialTheme.colorScheme.primary
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -379,17 +402,7 @@ private fun TranscriptPanel(
                 )
             } else {
                 Text(
-                    text = buildAnnotatedString {
-                        append(shown)
-                        if (recording) {
-                            // 末尾闪烁光标：表示还在说
-                            withStyle(
-                                SpanStyle(color = primaryColor.copy(alpha = cursorAlpha)),
-                            ) {
-                                append(CURSOR_CHAR)
-                            }
-                        }
-                    },
+                    text = shown,
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                     color = textTiers.body,
                 )

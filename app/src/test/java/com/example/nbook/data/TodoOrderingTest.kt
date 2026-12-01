@@ -121,6 +121,46 @@ class TodoOrderingTest {
         )
     }
 
+    // ===== pendingSinkIds：延迟沉底（刚打勾的条目先不位移） =====
+
+    @Test
+    fun pendingSink_keepsCompletedItemInIncompleteSegment() {
+        val pendingDone = todo(1L, done = true, priority = 3, createdAt = 2L) // 刚打勾、待沉底
+        val sunkDone = todo(2L, done = true, priority = 0, createdAt = 3L)    // 正常沉底
+        val incomplete = todo(3L, done = false, priority = 0, createdAt = 1L)
+        val sorted = TodoOrdering.sortedForDisplay(
+            listOf(sunkDone, pendingDone, incomplete),
+            completedIds = emptySet(),
+            pendingSinkIds = setOf(1L),
+        )
+        // pendingDone 仍按未完成参与排序（priority 3 最前），sunkDone 沉底
+        assertEquals(listOf(pendingDone, incomplete, sunkDone), sorted)
+    }
+
+    @Test
+    fun pendingSink_defaultParam_equalsOldBehavior() {
+        val done = todo(1L, done = true, priority = 1)
+        val incomplete = todo(2L, done = false, priority = 2)
+        val todos = listOf(done, incomplete)
+        assertEquals(
+            TodoOrdering.sortedForDisplay(todos, emptySet()),
+            TodoOrdering.sortedForDisplay(todos, emptySet(), emptySet()),
+        )
+        assertEquals(listOf(incomplete, done), TodoOrdering.sortedForDisplay(todos, emptySet()))
+    }
+
+    @Test
+    fun pendingSink_onIncompleteItem_doesNotChangeOrder() {
+        val a = todo(1L, done = false, priority = 1, createdAt = 1L)
+        val b = todo(2L, done = false, priority = 2, createdAt = 2L)
+        val withPending = TodoOrdering.sortedForDisplay(
+            listOf(a, b),
+            completedIds = emptySet(),
+            pendingSinkIds = setOf(1L),
+        )
+        assertEquals(listOf(b, a), withPending)
+    }
+
     @Test
     fun emptyList_doesNotCrash() {
         val sorted = emptyList<TodoEntity>().sortedWith(TodoOrdering.listComparator)

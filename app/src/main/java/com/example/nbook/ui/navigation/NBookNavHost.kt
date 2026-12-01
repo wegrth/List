@@ -1,13 +1,15 @@
 package com.example.nbook.ui.navigation
 
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -66,14 +68,16 @@ object Routes {
     fun taskDetail(todoId: Long): String = "task/$todoId"
 }
 
-/** 详情页转场时长（契约 §10.5）；顶层 tab 切换用弹性位移 + 短淡入淡出，整体 ≤260ms。 */
-private const val DETAIL_TRANSITION_MS = 180
-private const val TAB_FADE_IN_MS = 200
-private const val TAB_FADE_OUT_MS = 160
-private const val TAB_SLIDE_DIVISOR = 16       // 进入位移 ≈ 屏宽 1/16
-private const val TAB_EXIT_SLIDE_DIVISOR = 24  // 退出为反向轻微位移
-private const val TAB_SPRING_STIFFNESS = 900f
-private const val TAB_SPRING_DAMPING = 0.9f
+/**
+ * 转场：以 fade 为主，位移幅度调小，避免新页面首帧组合与底栏徽标 spring 抢同一帧。
+ * tab 切换位移降到 1/48 屏宽、时长 160ms；详情页只保留 1/20 屏宽轻位移。
+ */
+private const val DETAIL_TRANSITION_MS = 160
+private const val TAB_FADE_IN_MS = 160
+private const val TAB_FADE_OUT_MS = 140
+private const val TAB_SLIDE_DIVISOR = 48       // 进入位移 ≈ 屏宽 1/48
+private const val TAB_EXIT_SLIDE_DIVISOR = 64  // 退出为反向轻微位移
+private const val DETAIL_SLIDE_DIVISOR = 20    // 详情页轻位移 ≈ 屏宽 1/20
 
 /** 顶层 tab 路由顺序（决定左右切换方向）。 */
 private val TAB_ROUTE_ORDER = listOf(
@@ -176,33 +180,33 @@ fun NBookApp(refreshTick: Int = 0, startTab: String? = null) {
             startDestination = startRoute,
             enterTransition = {
                 if (isTabSwitch()) {
-                    // 顶层 tab：淡入 200ms + 1/16 屏宽弹性位移（不抢徽标动画的戏）
+                    // 顶层 tab：淡入为主 + 1/48 屏宽轻位移（避免与新页面首帧组合抢帧）
                     fadeIn(animationSpec = tween(TAB_FADE_IN_MS)) +
                         slideInHorizontally(
-                            animationSpec = spring(
-                                stiffness = TAB_SPRING_STIFFNESS,
-                                dampingRatio = TAB_SPRING_DAMPING,
+                            animationSpec = tween(
+                                durationMillis = TAB_FADE_IN_MS,
+                                easing = FastOutSlowInEasing,
                             ),
                         ) { width -> tabDirection() * width / TAB_SLIDE_DIVISOR }
                 } else {
-                    // 详情页：整屏从右滑入
+                    // 详情页：淡入 + 1/20 屏宽轻位移
                     fadeIn(animationSpec = tween(DETAIL_TRANSITION_MS)) +
                         slideInHorizontally(
                             animationSpec = tween(
                                 durationMillis = DETAIL_TRANSITION_MS,
                                 easing = FastOutSlowInEasing,
                             ),
-                        ) { width -> width }
+                        ) { width -> width / DETAIL_SLIDE_DIVISOR }
                 }
             },
             exitTransition = {
                 if (isTabSwitch()) {
-                    // 退出：淡出 160ms + 反向轻微位移
+                    // 退出：淡出 + 反向轻位移
                     fadeOut(animationSpec = tween(TAB_FADE_OUT_MS)) +
                         slideOutHorizontally(
-                            animationSpec = spring(
-                                stiffness = TAB_SPRING_STIFFNESS,
-                                dampingRatio = TAB_SPRING_DAMPING,
+                            animationSpec = tween(
+                                durationMillis = TAB_FADE_OUT_MS,
+                                easing = FastOutSlowInEasing,
                             ),
                         ) { width -> -tabDirection() * width / TAB_EXIT_SLIDE_DIVISOR }
                 } else {
@@ -212,28 +216,28 @@ fun NBookApp(refreshTick: Int = 0, startTab: String? = null) {
                                 durationMillis = DETAIL_TRANSITION_MS,
                                 easing = FastOutSlowInEasing,
                             ),
-                        ) { width -> -width }
+                        ) { width -> -width / DETAIL_SLIDE_DIVISOR }
                 }
             },
             popEnterTransition = {
-                // 返回：上一页从左侧回位
+                // 返回：上一页淡入 + 左侧轻位移
                 fadeIn(animationSpec = tween(DETAIL_TRANSITION_MS)) +
                     slideInHorizontally(
                         animationSpec = tween(
                             durationMillis = DETAIL_TRANSITION_MS,
                             easing = FastOutSlowInEasing,
                         ),
-                    ) { width -> -width }
+                    ) { width -> -width / DETAIL_SLIDE_DIVISOR }
             },
             popExitTransition = {
-                // 返回：当前页向右滑出
+                // 返回：当前页淡出 + 右侧轻位移
                 fadeOut(animationSpec = tween(DETAIL_TRANSITION_MS)) +
                     slideOutHorizontally(
                         animationSpec = tween(
                             durationMillis = DETAIL_TRANSITION_MS,
                             easing = FastOutSlowInEasing,
                         ),
-                    ) { width -> width }
+                    ) { width -> width / DETAIL_SLIDE_DIVISOR }
             },
         ) {
             composable(route = Routes.GROUPS) {
@@ -344,15 +348,26 @@ fun NBookApp(refreshTick: Int = 0, startTab: String? = null) {
         }
 
         val currentTab = TAB_BY_ROUTE[currentRoute]
-        if (currentTab != null && !bottomBarHidden) {
-            NBookBottomBar(
-                selected = currentTab,
-                tabs = tabs,
-                onSelect = onTabSelected,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding(),
-            )
+        // 底栏显隐走 AnimatedVisibility（slide + fade），避免多选态出现/消失时高度硬切
+        val showBottomBar = currentTab != null && !bottomBarHidden
+        AnimatedVisibility(
+            visible = showBottomBar,
+            enter = slideInVertically(initialOffsetY = { height -> height }) +
+                fadeIn(animationSpec = tween(TAB_FADE_IN_MS)),
+            exit = slideOutVertically(targetOffsetY = { height -> height }) +
+                fadeOut(animationSpec = tween(TAB_FADE_OUT_MS)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding(),
+        ) {
+            val tab = currentTab
+            if (tab != null) {
+                NBookBottomBar(
+                    selected = tab,
+                    tabs = tabs,
+                    onSelect = onTabSelected,
+                )
+            }
         }
         }
     }

@@ -2,6 +2,7 @@ package com.example.nbook.data.dao
 
 import androidx.room.Dao
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import com.example.nbook.data.entity.TodoEntity
 import kotlinx.coroutines.flow.Flow
@@ -25,6 +26,10 @@ interface TodoDao {
 
     @Insert
     suspend fun insert(todo: TodoEntity): Long
+
+    /** 撤销删除用：按原 id 写回（REPLACE，已存在则覆盖） */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(todo: TodoEntity): Long
 
     /** 仅修改待办内容，不改归属日期与清单；内容校验由调用方保证 */
     @Query("UPDATE todos SET content = :content WHERE id = :id")

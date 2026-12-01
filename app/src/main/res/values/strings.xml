@@ -29,6 +29,8 @@
     <string name="todo_input_hint">输入待办内容</string>
     <string name="todo_too_long">待办内容不能超过 200 字</string>
     <string name="delete_todo">删除待办</string>
+    <string name="todo_deleted_message">已删除「%1$s」</string>
+    <string name="undo">撤销</string>
     <string name="delete_group">删除清单</string>
     <string name="delete_group_message">删除「%1$s」及其全部待办？此操作不可撤销。</string>
 

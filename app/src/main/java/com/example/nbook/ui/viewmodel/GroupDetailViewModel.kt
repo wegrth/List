@@ -56,6 +56,9 @@ sealed interface ExportEvent {
     data class Failure(val message: String) : ExportEvent
 }
 
+/** 删除后待撤销提示（快照保存在 ViewModel 内，UI 只消费标题与 nonce）。 */
+data class UndoDeleteState(val title: String, val nonce: Long = System.nanoTime())
+
 /**
  * 清单详情页 ViewModel：groupId 由导航参数经 SavedStateHandle 传入（禁止自定义 Factory）。
  * 进入详情页即触发跨天处理（契约 5.3 第二处触发）。
@@ -88,6 +91,12 @@ class GroupDetailViewModel(
 
     private val _uiState = MutableStateFlow(GroupDetailUiState())
     val uiState: StateFlow<GroupDetailUiState> = _uiState.asStateFlow()
+
+    /** 最近一次删除的恢复动作（lambda 内联快照类型，避免依赖 T1 的具体快照类名）。 */
+    private var restoreDeleted: (suspend () -> Unit)? = null
+
+    private val _undoDelete = MutableStateFlow<UndoDeleteState?>(null)
+    val undoDelete: StateFlow<UndoDeleteState?> = _undoDelete.asStateFlow()
 
     /** 该日已完成 todoId 集合（周期任务完成态以 completions 为准，契约 §16.4B）。 */
     val dayCompletions: StateFlow<Set<Long>> = dateKeyFlow
@@ -203,8 +212,28 @@ class GroupDetailViewModel(
     /** 当前页面展示的日期（默认今天）。 */
     val displayDateKey: String get() = dateKeyFlow.value
 
-    fun deleteTodo(id: Long) {
-        viewModelScope.launch { todoRepository.delete(id) }
+    /** 删除并保留快照（T1 deleteWithSnapshot），UI 弹 Snackbar 撤销；再次删除时以后一个为准。 */
+    fun deleteTodo(id: Long, title: String) {
+        viewModelScope.launch {
+            val snapshot = runCatching { todoRepository.deleteWithSnapshot(id) }.getOrNull()
+                ?: return@launch
+            restoreDeleted = { todoRepository.restore(snapshot) }
+            _undoDelete.value = UndoDeleteState(title)
+        }
+    }
+
+    /** 撤销最近一次删除（快照恢复）。 */
+    fun undoDelete() {
+        val action = restoreDeleted ?: return
+        restoreDeleted = null
+        _undoDelete.value = null
+        viewModelScope.launch { runCatching { action() } }
+    }
+
+    /** Snackbar 超时/被顶替时清理撤销入口。 */
+    fun clearUndoDelete() {
+        restoreDeleted = null
+        _undoDelete.value = null
     }
 
     /** 编辑待办内容（契约 §9.3.4）：调用方保证 trim 后 1..200 字，不改归属日期与清单。 */

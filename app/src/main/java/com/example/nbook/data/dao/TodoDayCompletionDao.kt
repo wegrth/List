@@ -46,4 +46,8 @@ interface TodoDayCompletionDao {
     /** 删除该待办的全部完成记录（改回普通任务时用） */
     @Query("DELETE FROM todo_day_completions WHERE todoId = :todoId")
     suspend fun deleteAllForTodo(todoId: Long)
+
+    /** 该待办的全部完成日期（删除前取快照 / 恢复用） */
+    @Query("SELECT date FROM todo_day_completions WHERE todoId = :todoId ORDER BY date ASC")
+    suspend fun dateKeysForTodo(todoId: Long): List<String>
 }

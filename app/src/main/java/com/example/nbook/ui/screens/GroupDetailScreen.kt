@@ -48,12 +48,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -72,7 +77,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.nbook.R
 import com.example.nbook.data.model.TodoOrdering
@@ -102,10 +110,17 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** 待办内容上限（与契约 §9.1 一致）。 */
 private const val TODO_MAX_LENGTH = 200
+
+/** 勾选后延迟沉底时长（行先划线置灰，再触发重排）。 */
+private const val PENDING_SINK_MS = 280L
+
+/** 超时徽标刷新周期；页面不可见时不 tick。 */
+private const val TIMEOUT_TICK_MS = 30_000L
 
 /**
  * 清单详情页（非顶层页，无底部导航）：
@@ -131,11 +146,19 @@ fun GroupDetailScreen(
     val preview by viewModel.preview.collectAsStateWithLifecycle()
     // 该日完成记录（周期任务完成态以此为准，契约 §16.4B）
     val dayCompletions by viewModel.dayCompletions.collectAsStateWithLifecycle(initialValue = emptySet())
+    val undoDelete by viewModel.undoDelete.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    // 勾选延迟沉底：已提交完成但仍停在原位的 todoId（280ms 后移除触发重排）
+    var pendingSinkIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    // 左滑位移页级缓存：LazyColumn 回收后滚回来仍保持滑开状态
+    val swipeOffsets = remember { mutableStateMapOf<Long, Float>() }
+    // 超时判定基准：进入页面初始化，RESUMED 期间每 30s 推进
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val snackbarHostState = remember { SnackbarHostState() }
     // 展示排序（data 层 TodoOrdering）：周期任务完成态取 dayCompletions，已完成沉底；remember 缓存避免重复排序
-    val sortedTodos = remember(uiState.todos, dayCompletions) {
-        TodoOrdering.sortedForDisplay(uiState.todos, dayCompletions)
+    val sortedTodos = remember(uiState.todos, dayCompletions, pendingSinkIds) {
+        TodoOrdering.sortedForDisplay(uiState.todos, dayCompletions, pendingSinkIds)
     }
-    val nowMillis = remember(uiState.todos, dayCompletions) { System.currentTimeMillis() }
     // 分组标签色（契约 §21.2）：顶部标题前的色标
     val groupTagHex by viewModel.groupTagColor.collectAsStateWithLifecycle()
     val groupTagColor = remember(groupTagHex) { parseGroupColor(groupTagHex) }
@@ -152,6 +175,40 @@ fun GroupDetailScreen(
 
     // 进入详情页即跨天处理 + 刷新今日列表（契约 5.3 第二处触发）
     LaunchedEffect(refreshTick) { viewModel.refresh() }
+
+    // 超时徽标 ticker：RESUMED 期间每 30s 推进 nowMillis，离开页面自动暂停
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, viewModel.displayDateKey) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            nowMillis = System.currentTimeMillis()
+            while (true) {
+                delay(TIMEOUT_TICK_MS)
+                nowMillis = System.currentTimeMillis()
+            }
+        }
+    }
+
+    // 删除撤销：Snackbar 4s 内点「撤销」恢复快照；再次删除时新 Snackbar 顶替旧的
+    // 文案在 composition 里取（stringResource 配置感知），不在 LaunchedEffect 内查资源
+    val undoMessage = undoDelete?.let { event ->
+        stringResource(R.string.todo_deleted_message, event.title)
+    }.orEmpty()
+    val undoLabel = stringResource(R.string.undo)
+    LaunchedEffect(undoDelete) {
+        val event = undoDelete ?: return@LaunchedEffect
+        snackbarHostState.currentSnackbarData?.dismiss()
+        val result = snackbarHostState.showSnackbar(
+            message = undoMessage,
+            actionLabel = undoLabel,
+            duration = androidx.compose.material3.SnackbarDuration.Short,
+            withDismissAction = false,
+        )
+        if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+            viewModel.undoDelete()
+        } else {
+            viewModel.clearUndoDelete()
+        }
+    }
 
     // 删除完成后回上一页
     LaunchedEffect(uiState.deleted) {
@@ -340,6 +397,7 @@ fun GroupDetailScreen(
                 },
             )
         },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { innerPadding ->
         Box(
             modifier = Modifier
@@ -378,16 +436,27 @@ fun GroupDetailScreen(
                                 nowMillis = nowMillis,
                             ),
                             onToggle = {
-                                if (isCycle) {
-                                    viewModel.toggleCycleDone(todo.id, onDate)
-                                } else {
-                                    viewModel.toggleTodo(todo.id, !todo.isDone)
+                                // 先原地保留 280ms（立即划线/置灰），再移除 pending 触发沉底
+                                pendingSinkIds = pendingSinkIds + todo.id
+                                swipeOffsets.remove(todo.id)
+                                scope.launch {
+                                    if (isCycle) {
+                                        viewModel.toggleCycleDone(todo.id, onDate)
+                                    } else {
+                                        viewModel.toggleTodo(todo.id, !todo.isDone)
+                                    }
+                                    delay(PENDING_SINK_MS)
+                                    pendingSinkIds = pendingSinkIds - todo.id
                                 }
                             },
-                            onDelete = { viewModel.deleteTodo(todo.id) },
+                            onDelete = {
+                                swipeOffsets.remove(todo.id)
+                                viewModel.deleteTodo(todo.id, todo.content)
+                            },
                             onEdit = { onOpenTask(todo.id) },
                             cycleRefreshKey = dayCompletions,
                             cycleDoneProvider = { target -> viewModel.progressDone(target) },
+                            swipeOffsets = swipeOffsets,
                             modifier = Modifier.animateItem(),
                         )
                     }
@@ -513,13 +582,19 @@ private fun SwipeRevealTodoRow(
     /** 周期任务进度：刷新键（完成集合变化时重算）与区间计数提供器（避免子 composable 持有 ViewModel）。 */
     cycleRefreshKey: Any? = null,
     cycleDoneProvider: suspend (TodoEntity) -> Int = { _ -> 0 },
+    /** 页级滑开位移缓存：LazyColumn 回收后滚回来仍保持滑开状态（删除/完成时由页面清 key）。 */
+    swipeOffsets: MutableMap<Long, Float> = mutableMapOf(),
     modifier: Modifier = Modifier,
 ) {
     val textTiers = LocalNBookTextTiers.current
     val scope = rememberCoroutineScope()
-    val swipeOffset = remember(todo.id) { Animatable(0f) }
     val maxOffset = -with(LocalDensity.current) { NBookSize.swipeActionWidth.toPx() }
     val shape = RoundedCornerShape(NBookRadius.md)
+    val initialOffset = swipeOffsets[todo.id] ?: 0f
+    val swipeOffset = remember(todo.id) { Animatable(initialOffset) }
+    // 跟手位移：onDelta 内直接累加（零协程、零调度），松手后仅一次协程做吸附
+    var dragOffset by remember(todo.id) { mutableFloatStateOf(initialOffset) }
+    var dragging by remember(todo.id) { mutableStateOf(false) }
 
     fun settle(reveal: Boolean) {
         scope.launch {
@@ -527,6 +602,7 @@ private fun SwipeRevealTodoRow(
                 targetValue = if (reveal) maxOffset else 0f,
                 animationSpec = tween(durationMillis = NBookMotion.quick),
             )
+            swipeOffsets[todo.id] = swipeOffset.value
         }
     }
 
@@ -566,23 +642,39 @@ private fun SwipeRevealTodoRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = NBookSize.listItem)
-                .offset { IntOffset(swipeOffset.value.roundToInt(), 0) }
+                .offset {
+                    IntOffset(
+                        (if (dragging) dragOffset else swipeOffset.value).roundToInt(),
+                        0,
+                    )
+                }
                 .draggable(
                     orientation = Orientation.Horizontal,
                     state = rememberDraggableState { delta ->
-                        scope.launch {
-                            swipeOffset.snapTo(
-                                (swipeOffset.value + delta).coerceIn(maxOffset, 0f),
-                            )
-                        }
+                        // 纯状态累加：不 launch、不调 suspend，跟手无调度延迟
+                        dragOffset = (dragOffset + delta).coerceIn(maxOffset, 0f)
+                    },
+                    onDragStarted = {
+                        dragging = true
+                        dragOffset = swipeOffset.value
                     },
                     onDragStopped = {
-                        settle(reveal = swipeOffset.value <= maxOffset * NBookMotion.sweepRevealSnap)
+                        dragging = false
+                        scope.launch {
+                            swipeOffset.snapTo(dragOffset)
+                            val reveal = dragOffset <= maxOffset * NBookMotion.sweepRevealSnap
+                            swipeOffset.animateTo(
+                                targetValue = if (reveal) maxOffset else 0f,
+                                animationSpec = tween(durationMillis = NBookMotion.quick),
+                            )
+                            swipeOffsets[todo.id] = swipeOffset.value
+                        }
                     },
                 )
                 .background(MaterialTheme.colorScheme.surface)
                 .clickable {
-                    if (swipeOffset.value != 0f) settle(reveal = false) else onEdit()
+                    val current = if (dragging) dragOffset else swipeOffset.value
+                    if (current != 0f) settle(reveal = false) else onEdit()
                 }
                 .padding(horizontal = NBookSpacing.xs, vertical = NBookSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,

@@ -1,6 +1,7 @@
 package com.example.nbook.ui.components
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -28,10 +29,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -48,6 +53,7 @@ import com.example.nbook.ui.theme.NBookNavSelectedLight
 import com.example.nbook.ui.theme.NBookNavUnselectedDark
 import com.example.nbook.ui.theme.NBookNavUnselectedLight
 import com.example.nbook.ui.theme.NBookSize
+import kotlinx.coroutines.delay
 
 /**
  * 底部导航 tab（契约 §10.5）：清单（始终）、提醒（模块开）、必做星（模块开）、设置（始终）。
@@ -60,9 +66,18 @@ enum class NBookTab(val labelRes: Int, val icon: ImageVector) {
     SETTINGS(R.string.nav_tab_settings, NBookIcons.Settings),
 }
 
-/** 徽标滑动 / 图标位移统一用同一弹性曲线，保证「液体」质感一致。 */
-private const val BADGE_SPRING_DAMPING = 0.78f
+/**
+ * 徽标滑动弹性：阻尼 1.0 = 临界阻尼，不过冲。
+ * 原 0.78 会过冲，而拉伸量 4p(1-p) 在 p>1 被夹到 1，导致到位后「啪」一下圆回来。
+ */
+private const val BADGE_SPRING_DAMPING = 1.0f
 private const val BADGE_SPRING_STIFFNESS = 420f
+
+/** 徽标动画延后起跑：避开新页面首帧组合与转场，减少抢帧卡顿。 */
+private const val BADGE_ANIM_DELAY_MS = 90L
+
+/** 药丸宽度动画（模块开关 / 冷启动首帧模块数据未到时平滑过渡，避免硬切）。 */
+private const val PILL_WIDTH_ANIM_MS = 200
 
 /** 标签字重无法动画：粗/中两层 Text 同位置交叉淡入，避免文字跳动。 */
 private const val LABEL_FADE_MS = 220
@@ -92,10 +107,15 @@ fun NBookBottomBar(
     val selectedColor = if (dark) NBookNavSelectedDark else NBookNavSelectedLight
     val unselectedColor = if (dark) NBookNavUnselectedDark else NBookNavUnselectedLight
     val selectedIndex = tabs.indexOf(selected).coerceAtLeast(0)
-    // 药丸宽度 = 20*2 + 50*n + 26*(n-1)
-    val pillWidth = NBookSize.navItemPadding * 2 +
+    // 药丸宽度 = 20*2 + 50*n + 26*(n-1)；用 animateDpAsState 平滑过渡，避免模块数据首帧未到时 166dp→242dp 硬切
+    val targetPillWidth = NBookSize.navItemPadding * 2 +
         NBookSize.navItemWidth * tabs.size +
         NBookSize.navItemGap * (tabs.size - 1)
+    val pillWidth by animateDpAsState(
+        targetValue = targetPillWidth,
+        animationSpec = tween(durationMillis = PILL_WIDTH_ANIM_MS),
+        label = "navPillWidth",
+    )
 
     val density = LocalDensity.current
     val targetCenterPx = with(density) { itemCenterX(selectedIndex).toPx() }
@@ -116,6 +136,8 @@ fun NBookBottomBar(
             return@LaunchedEffect
         }
         if (targetCenterPx == toX) return@LaunchedEffect
+        // 延后起跑：让转场与新页面首帧组合先完成，避免同帧争抢
+        delay(BADGE_ANIM_DELAY_MS)
         fromX = badgeX.value
         toX = targetCenterPx
         // 不指定固定时长：spring 可被下一次切换取消，从当前位置继续
@@ -143,13 +165,28 @@ fun NBookBottomBar(
             val gap = NBookSize.navGap
             // 圆心落在药丸上边缘：药丸上边缘 = 徽标半径 + 间隙（画布顶部起算）
             val barTop = badgeRadius + gap
+            // 药丸路径只在宽度/位置/圆角/密度变化时重建（之前每帧新建 Path 并做 PathOperation.Difference）
+            val pillPath = remember(pillLeft, pillWidth, barTop, density) {
+                Path().apply {
+                    with(density) {
+                        addRoundRect(
+                            RoundRect(
+                                left = pillLeft.toPx(),
+                                top = barTop.toPx(),
+                                right = (pillLeft + pillWidth).toPx(),
+                                bottom = (barTop + NBookSize.navBarHeight).toPx(),
+                                cornerRadius = CornerRadius(NBookSize.navBarRadius.toPx()),
+                            ),
+                        )
+                    }
+                }
+            }
+            // saveLayer 用的空 Paint（透明挖洞靠 BlendMode.Clear，不再用 PathOperation）
+            val layerPaint = remember { Paint() }
 
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val left = pillLeft.toPx()
                 val top = barTop.toPx()
-                val pillW = pillWidth.toPx()
-                val barHeight = NBookSize.navBarHeight.toPx()
-                val barCorner = CornerRadius(NBookSize.navBarRadius.toPx())
                 val badgeR = NBookSize.navBadge.toPx() / 2f
                 val gapPx = gap.toPx()
                 val peakStretch = NBookSize.navBadgeStretch.toPx()
@@ -166,26 +203,25 @@ fun NBookBottomBar(
                 val badgeW = badgeR * 2f + stretch
                 val badgeH = badgeR * 2f
 
-                val pillPath = Path().apply {
-                    addRoundRect(RoundRect(left, top, left + pillW, top + barHeight, barCorner))
-                }
                 // 挖孔 = 徽标外形 + 5dp 间隙，始终是胶囊（宽 > 高时圆角取高度/2）
                 val holeW = badgeW + gapPx * 2f
                 val holeH = badgeH + gapPx * 2f
-                val holePath = Path().apply {
-                    addRoundRect(
-                        RoundRect(
-                            centerX - holeW / 2f,
-                            top - holeH / 2f,
-                            centerX + holeW / 2f,
-                            top + holeH / 2f,
-                            CornerRadius(holeH / 2f),
-                        )
+
+                // 药丸（remember 的 Path）先画，再用 BlendMode.Clear 挖出徽标胶囊：
+                // 一次性 saveLayer 内完成，避免每帧 Path op；间隙保持透明
+                drawIntoCanvas { canvas ->
+                    // Compose Canvas.saveLayer 只有 (bounds: Rect, paint) 版本
+                    canvas.saveLayer(Rect(0f, 0f, size.width, size.height), layerPaint)
+                    drawPath(path = pillPath, color = barColor)
+                    drawRoundRect(
+                        color = Color.Transparent,
+                        topLeft = Offset(centerX - holeW / 2f, top - holeH / 2f),
+                        size = Size(holeW, holeH),
+                        cornerRadius = CornerRadius(holeH / 2f),
+                        blendMode = BlendMode.Clear,
                     )
+                    canvas.restore()
                 }
-                // 药丸 − 挖空胶囊：形成徽标与药丸之间的透明间隙
-                val barPath = Path().apply { op(pillPath, holePath, PathOperation.Difference) }
-                drawPath(path = barPath, color = barColor)
                 // 徽标：与药丸同色，滑动途中随拉伸量变胶囊
                 drawRoundRect(
                     color = barColor,

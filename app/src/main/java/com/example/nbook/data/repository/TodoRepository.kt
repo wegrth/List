@@ -186,6 +186,35 @@ class TodoRepository(
 
     suspend fun delete(id: Long) = todoDao.delete(id)
 
+    /**
+     * 删除并返回完整快照（todo 行 + 全部周期完成日期），供 Snackbar 撤销。
+     * 事务内先读后删；id 不存在返回 null。
+     */
+    suspend fun deleteWithSnapshot(todoId: Long): DeletedTodoSnapshot? =
+        database.withTransaction {
+            DeletedTodoOps.delete(
+                todoId = todoId,
+                loadTodo = { id -> todoDao.getById(id) },
+                loadCompletionKeys = { id -> completionDao.dateKeysForTodo(id) },
+                deleteTodo = { id -> todoDao.delete(id) },
+            )
+        }
+
+    /**
+     * 按快照恢复删除：原 id 写回 todos 行（REPLACE），并逐条恢复 completion（唯一键冲突忽略）。
+     * @return false 表示快照非法（id 非正数）
+     */
+    suspend fun restore(snapshot: DeletedTodoSnapshot): Boolean =
+        database.withTransaction {
+            DeletedTodoOps.restore(
+                snapshot = snapshot,
+                upsertTodo = { todo -> todoDao.upsert(todo) },
+                insertCompletion = { todoId, dateKey ->
+                    completionDao.insert(TodoDayCompletionEntity(todoId = todoId, date = dateKey))
+                },
+            )
+        }
+
     // ===== 周期任务每日完成记录 =====
 
     /** 该待办的全部完成记录（含日期） */
